@@ -13,7 +13,9 @@
 // adds the credentials its Options ask for:
 //   - WithDefaultIAM authenticates with IAM access tokens from Application Default
 //     Credentials, which are replaced on live connections before they expire.
-//   - WithIAMOptions does the same with your own token source, username or refresh settings.
+//   - WithIAMOptions does the same with another identity (a key file, a Workload Identity
+//     Federation file, an impersonated service account or your own token source), the
+//     principal's email as the username, or other refresh settings.
 //   - WithTokenAuth authenticates with Token Auth, using a token from Secret Manager, a fixed
 //     value or your own source. Secret Manager and your own source are re-read regularly, so
 //     a rotated token reaches live connections.
@@ -23,6 +25,9 @@
 //     first, using DetectCurrentGCPZone.
 //   - WithReadYourWrites keeps the reads of a hash slot on the primary for a while after the
 //     client writes to it.
+//
+// NewClient also retries Memorystore's IAM backend errors (ERR_IAM_EXHAUSTED, ERR_IAM_OTHER)
+// while it connects, and after such an error makes new connections wait before dialing.
 //
 // ResolveClientOption returns the same valkey.ClientOption without connecting, for
 // valkey.NewClient or other valkey-go modules such as valkeyotel.
