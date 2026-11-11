@@ -73,12 +73,19 @@ var errNoEndpoint = errors.New("valkeygcp: no endpoint: set ClientOption.InitAdd
 // connects to the primary endpoint, and switches to the reader endpoint once it accepts
 // connections. With WithReadYourWrites, reads of a hash slot the client has just written to go
 // to the primary.
+//
+// valkey-go selects ClientOption.SelectDB on every new connection. When the instance has no
+// such database, the error says how an instance gets its databases.
 func NewClient(ctx context.Context, option valkey.ClientOption, opts ...Option) (valkey.Client, error) {
 	opt, err := ResolveClientOption(ctx, option, opts...)
 	if err != nil {
 		return nil, err
 	}
-	return connectWithRetries(ctx, opt, newConfig(opts).readYourWritesWindow)
+	client, err := connectWithRetries(ctx, opt, newConfig(opts).readYourWritesWindow)
+	if err != nil {
+		return nil, explainSelectDB(err, opt.SelectDB)
+	}
+	return client, nil
 }
 
 // ResolveClientOption returns the valkey.ClientOption NewClient would connect with, without
@@ -87,7 +94,8 @@ func NewClient(ctx context.Context, option valkey.ClientOption, opts ...Option) 
 //
 // The option keeps the credentials, the defaults and the dial gate of WithIAMOptions.
 // Building the client that way skips NewClient's connect-time handling: the retries of
-// Memorystore IAM backend errors during the handshake, and the CLIENT TRACKING hint.
+// Memorystore IAM backend errors during the handshake, the CLIENT TRACKING hint, and the
+// SelectDB hint.
 func ResolveClientOption(ctx context.Context, option valkey.ClientOption, opts ...Option) (valkey.ClientOption, error) {
 	cfg := newConfig(opts)
 	if len(option.InitAddress) == 0 {
