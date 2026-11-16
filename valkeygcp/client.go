@@ -62,7 +62,10 @@ var errNoEndpoint = errors.New("valkeygcp: no endpoint: set ClientOption.InitAdd
 // ctx bounds credential setup and connecting. valkey-go connects and authenticates while it
 // builds the client, so setup needs working credentials. Memorystore IAM backend errors
 // (ERR_IAM_EXHAUSTED, ERR_IAM_OTHER) during the handshake are retried with backoff until ctx
-// ends, at most 15s when it has no earlier deadline. When an ACL rule refuses CLIENT
+// ends, at most 15s when it has no earlier deadline. Memorystore also answers an invalid
+// username with ERR_IAM_OTHER, so that error is retried only a few times for a username other
+// than "default" (or none) that setup couldn't check against the IAM principal, which includes
+// any such username of credentials set on the ClientOption. When an ACL rule refuses CLIENT
 // TRACKING, the error says so. Token refreshes never use ctx.
 //
 // If the reader endpoint refuses connections because the instance has no replicas, NewClient
@@ -70,11 +73,11 @@ var errNoEndpoint = errors.New("valkeygcp: no endpoint: set ClientOption.InitAdd
 // connections. With WithReadYourWrites, reads of a hash slot the client has just written to go
 // to the primary.
 func NewClient(ctx context.Context, option valkey.ClientOption, opts ...Option) (valkey.Client, error) {
-	opt, err := ResolveClientOption(ctx, option, opts...)
+	opt, usernameValid, err := resolveClientOption(ctx, option, opts...)
 	if err != nil {
 		return nil, err
 	}
-	return connectWithRetries(ctx, opt, newConfig(opts).readYourWritesWindow)
+	return connectWithRetries(ctx, opt, usernameValid, newConfig(opts).readYourWritesWindow)
 }
 
 // ResolveClientOption returns the valkey.ClientOption NewClient would connect with, without
@@ -84,55 +87,66 @@ func NewClient(ctx context.Context, option valkey.ClientOption, opts ...Option) 
 // NewClient's connect-time handling: the retries of Memorystore IAM backend errors during
 // the handshake, and the CLIENT TRACKING hint.
 func ResolveClientOption(ctx context.Context, option valkey.ClientOption, opts ...Option) (valkey.ClientOption, error) {
+	opt, _, err := resolveClientOption(ctx, option, opts...)
+	return opt, err
+}
+
+// resolveClientOption is ResolveClientOption. It also reports whether setup knows that
+// Memorystore accepts the IAM username (see checkIAMUsername), which tells connect how long to
+// retry ERR_IAM_OTHER. With credentials set on the ClientOption instead, such as the ones
+// ResolveClientOption returns, it doesn't know, and connect looks at the username they send.
+func resolveClientOption(ctx context.Context, option valkey.ClientOption, opts ...Option) (valkey.ClientOption, bool, error) {
 	cfg := newConfig(opts)
 	if len(option.InitAddress) == 0 {
-		return valkey.ClientOption{}, errNoEndpoint
+		return valkey.ClientOption{}, false, errNoEndpoint
 	}
 	if cfg.iam != nil && cfg.token != nil {
-		return valkey.ClientOption{}, errors.New("valkeygcp: WithTokenAuth can't be combined with WithIAMOptions or WithDefaultIAM: an instance uses either IAM or Token Auth")
+		return valkey.ClientOption{}, false, errors.New("valkeygcp: WithTokenAuth can't be combined with WithIAMOptions or WithDefaultIAM: an instance uses either IAM or Token Auth")
 	}
 	if field := callerAuthField(option); field != "" && cfg.iam != nil {
-		return valkey.ClientOption{}, fmt.Errorf("valkeygcp: ClientOption.%s conflicts with WithIAMOptions, which supplies the AUTH token", field)
+		return valkey.ClientOption{}, false, fmt.Errorf("valkeygcp: ClientOption.%s conflicts with WithIAMOptions, which supplies the AUTH token", field)
 	}
 	if field := callerAuthField(option); field != "" && cfg.token != nil {
-		return valkey.ClientOption{}, fmt.Errorf("valkeygcp: ClientOption.%s conflicts with WithTokenAuth, which supplies the AUTH token", field)
+		return valkey.ClientOption{}, false, fmt.Errorf("valkeygcp: ClientOption.%s conflicts with WithTokenAuth, which supplies the AUTH token", field)
 	}
 	if cfg.zoneAwareReads && option.ReplicaOnly && len(option.Standalone.ReplicaAddress) == 0 {
-		return valkey.ClientOption{}, errZoneAwareReadsReplicaOnly
+		return valkey.ClientOption{}, false, errZoneAwareReadsReplicaOnly
 	}
 	opt := withDefaults(option)
+	usernameValid := false
 	if cfg.iam != nil {
 		iam, err := withCallerUsername(*cfg.iam, option.Username)
 		if err != nil {
-			return valkey.ClientOption{}, err
+			return valkey.ClientOption{}, false, err
 		}
-		p, err := NewIAMTokenProvider(ctx, iam)
+		p, err := newIAMTokenProvider(ctx, iam)
 		if err != nil {
-			return valkey.ClientOption{}, err
+			return valkey.ClientOption{}, false, err
 		}
 		opt.AuthCredentialsFn = p.AuthCredentialsFn()
 		installDialGate(&opt) // after an ERR_IAM_* rejection, new dials wait with backoff
+		usernameValid = p.usernameValid
 	}
 	if cfg.token != nil {
 		tok := *cfg.token // a copy, so the caller's Option is not changed
 		username, err := callerUsername(option.Username, tok.Username, "TokenAuthOptions.Username")
 		if err != nil {
-			return valkey.ClientOption{}, err
+			return valkey.ClientOption{}, false, err
 		}
 		tok.Username = username
 		p, err := newTokenAuthProvider(ctx, tok)
 		if err != nil {
-			return valkey.ClientOption{}, err
+			return valkey.ClientOption{}, false, err
 		}
 		opt.AuthCredentialsFn = p.AuthCredentialsFn()
 	}
 	if cfg.zoneAwareReads {
 		var err error
 		if opt, err = withZoneAwareReads(ctx, opt); err != nil {
-			return valkey.ClientOption{}, err
+			return valkey.ClientOption{}, false, err
 		}
 	}
-	return opt, nil
+	return opt, usernameValid, nil
 }
 
 // withDefaults fills the Memorystore defaults into the fields of opt left at their zero
