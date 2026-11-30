@@ -7,6 +7,7 @@ replace github.com/valkey-io/valkey-go => ../
 replace github.com/valkey-io/valkey-go/valkeyotel => ../valkeyotel
 
 require (
+	github.com/google/uuid v1.6.0
 	github.com/valkey-io/valkey-go v1.0.80
 	github.com/valkey-io/valkey-go/valkeyotel v1.0.80
 	go.opentelemetry.io/contrib/detectors/gcp v1.47.0
@@ -28,7 +29,6 @@ require (
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
-	github.com/google/uuid v1.6.0 // indirect
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.30.0 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.47.0 // indirect

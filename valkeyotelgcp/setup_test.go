@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/valkey-io/valkey-go"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -1266,6 +1267,25 @@ func TestSetup_ServiceInstanceIDMixedProviders(t *testing.T) {
 	spansID := resourceString(spans[0].Resource, string(serviceInstanceIDKey))
 	if metricsID == "" || spansID != metricsID || tel.ServiceInstanceID() != metricsID {
 		t.Errorf("service.instance.id: metrics %q, spans %q, ServiceInstanceID %q; want one ID", metricsID, spansID, tel.ServiceInstanceID())
+	}
+}
+
+// TestProcessInstanceID checks the generated service.instance.id: a random UUID, the same for
+// every call in a process, and new in each process, even on the same host with the same PID.
+func TestProcessInstanceID(t *testing.T) {
+	fakeGoogleCloud(t)
+	id := processInstanceID()
+	if u, err := uuid.Parse(id); err != nil || u.Version() != 4 {
+		t.Fatalf("generated ID %q, want a random UUID", id)
+	}
+	if _, got := buildResource(context.Background(), Options{}, ""); got != id {
+		t.Errorf("buildResource used %q, want the process's %q", got, id)
+	}
+	orig := processInstanceID
+	t.Cleanup(func() { processInstanceID = orig })
+	processInstanceID = sync.OnceValue(uuid.NewString) // another process
+	if other := processInstanceID(); other == id || processInstanceID() != other {
+		t.Errorf("another process generated %q, then %q; want a new ID, kept", other, processInstanceID())
 	}
 }
 

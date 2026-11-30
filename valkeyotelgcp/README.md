@@ -36,7 +36,7 @@ For each setting, a value in `Options` wins, then the standard OpenTelemetry env
 | Project that receives the data | `ProjectID` | `gcp.project_id` in `OTEL_RESOURCE_ATTRIBUTES`, then `GOOGLE_CLOUD_PROJECT` | The project of Application Default Credentials |
 | Endpoint | `Endpoint` | — | `telemetry.googleapis.com:443`; see [Endpoints and credentials](#endpoints-and-credentials) |
 | Service name (`job` label) | `ServiceName` | `OTEL_SERVICE_NAME`, or `service.name` in `OTEL_RESOURCE_ATTRIBUTES` | `unknown_service:<executable>` |
-| ID of this running copy (`instance` label) | `ServiceInstanceID` | `service.instance.id` in `OTEL_RESOURCE_ATTRIBUTES` | Generated; see [One ID per running copy](#one-id-per-running-copy) |
+| ID of this running copy (`instance` label) | `ServiceInstanceID` | `service.instance.id` in `OTEL_RESOURCE_ATTRIBUTES` | A random UUID per process; see [One ID per running copy](#one-id-per-running-copy) |
 | Other resource attributes | `ResourceAttributes` | `OTEL_RESOURCE_ATTRIBUTES` | The detected environment |
 | Memorystore instance label | `MemorystoreInstance` | — | None |
 | Extra labels on valkey-go metrics and spans | `MetricAttributes`, `TraceAttributes` | — | None |
@@ -81,15 +81,21 @@ Google Cloud labels each time series with `instance`, taken from `service.instan
 
 1. `Options.ServiceInstanceID`.
 2. `service.instance.id` in `Options.ResourceAttributes` or `OTEL_RESOURCE_ATTRIBUTES`.
-3. A generated `<host>-<pid>-<8 random hex digits>`. The host is the first one found of:
-   - the Cloud Run instance ID;
-   - `k8s.pod.name` in `OTEL_RESOURCE_ATTRIBUTES`;
-   - the Compute Engine VM name;
-   - the OS hostname: the pod name on GKE, the machine's name on a laptop, in CI or on another cloud.
+3. A random UUID, generated once per process.
 
-   Without any of them, or with only `localhost`, the host is `unknown` and Setup logs a warning.
+The UUID is unique per process, even for processes that share a host and a PID, as containers running as PID 1 do. It stays the same while the process runs, and a restarted process gets a new one. For `instance` values that are readable, or stable across container restarts, set 1 or 2. On GKE, for example, the pod name works. Kubernetes expands `$(POD_NAME)` because `POD_NAME` is defined first, from the downward API:
 
-The generated ID is unique per process, even for processes that share a host and a PID, as containers running as PID 1 do. It stays the same while the process runs, and a restarted process gets a new one; an application that needs a stable ID sets 1 or 2. `valkeyotelgcp.NewResource` generates the same ID as Setup in one process, so metrics and spans agree when the application builds one of the providers itself. For the same reason, a second `Setup` in one process that sends the same metrics, with the same service name, needs its own `ServiceInstanceID`. `tel.ServiceInstanceID()` returns the ID, so it can be logged.
+```yaml
+env:
+  - name: POD_NAME
+    valueFrom:
+      fieldRef:
+        fieldPath: metadata.name
+  - name: OTEL_RESOURCE_ATTRIBUTES
+    value: service.instance.id=$(POD_NAME)
+```
+
+`valkeyotelgcp.NewResource` uses the same ID as Setup in one process, so metrics and spans agree when the application builds one of the providers itself. For the same reason, a second `Setup` in one process that sends the same metrics, with the same service name, needs its own `ServiceInstanceID`. `tel.ServiceInstanceID()` returns the ID, so it can be logged.
 
 ## Applications that already use OpenTelemetry
 

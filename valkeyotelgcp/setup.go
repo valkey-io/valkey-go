@@ -52,6 +52,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/valkey-io/valkey-go"
 	"github.com/valkey-io/valkey-go/valkeyotel"
 	gcpdetector "go.opentelemetry.io/contrib/detectors/gcp"
@@ -102,6 +103,17 @@ const projectAttribute = "gcp.project_id"
 // those of gcloud auth application-default login, name none.
 const projectEnv = "GOOGLE_CLOUD_PROJECT"
 
+// serviceInstanceIDKey is the resource attribute that Google Cloud turns into the instance
+// label of prometheus_target. Copies of an application that share it collide, and Google
+// drops their points.
+const serviceInstanceIDKey = attribute.Key("service.instance.id")
+
+// processInstanceID returns the service.instance.id generated for this process: a random
+// UUID, generated once, so every Setup and NewResource call in the process uses the same one.
+// It is unique even for processes that share a host name and a PID, as containers that run as
+// PID 1 do. It is a variable so tests can start over, as a new process would.
+var processInstanceID = sync.OnceValue(uuid.NewString)
+
 // defaultLatencyBuckets are the boundaries that DefaultLatencyBuckets returns.
 var defaultLatencyBuckets = []float64{
 	.0001, .00025, .0005, .001, .0025, .005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10,
@@ -146,9 +158,9 @@ type Options struct {
 	// ServiceInstanceID identifies this running copy of the application (the
 	// service.instance.id resource attribute, which becomes the instance label). Copies that
 	// share one collide and lose points. Empty means service.instance.id in
-	// ResourceAttributes or OTEL_RESOURCE_ATTRIBUTES, else a generated <host>-<pid>-<random>
-	// that is unique per process, and the same for every Setup and NewResource call in it;
-	// see Telemetry.ServiceInstanceID. A second Setup in one process that sends the same
+	// ResourceAttributes or OTEL_RESOURCE_ATTRIBUTES, else a random UUID generated once per
+	// process, the same for every Setup and NewResource call in it; see
+	// Telemetry.ServiceInstanceID. A second Setup in one process that sends the same
 	// metrics, with the same ServiceName, needs its own ServiceInstanceID.
 	ServiceInstanceID string
 	// ResourceAttributes are added to the resource that describes the application, for
@@ -523,8 +535,8 @@ func NewResource(ctx context.Context, opt Options) *resource.Resource {
 //     GOOGLE_CLOUD_PROJECT, else credsProject;
 //  3. OTEL_RESOURCE_ATTRIBUTES and OTEL_SERVICE_NAME;
 //  4. Options.ResourceAttributes;
-//  5. Options.ServiceName, Options.ProjectID and the service.instance.id (see
-//     chooseInstanceID).
+//  5. Options.ServiceName, Options.ProjectID and the service.instance.id:
+//     Options.ServiceInstanceID, else the one from the layers above, else processInstanceID.
 //
 // Errors don't stop it: they go to OpenTelemetry's error handler, and the rest of the
 // description is used.
@@ -550,7 +562,7 @@ func buildResource(ctx context.Context, opt Options, credsProject string) (*reso
 	if opt.ProjectID != "" {
 		fromOptions = append(fromOptions, attribute.String(projectAttribute, opt.ProjectID))
 	}
-	instanceID := chooseInstanceID(opt.ServiceInstanceID, res)
+	instanceID := cmp.Or(opt.ServiceInstanceID, stringAttr(res, serviceInstanceIDKey), processInstanceID())
 	fromOptions = append(fromOptions, serviceInstanceIDKey.String(instanceID))
 	return mergeResources(res, resource.NewSchemaless(fromOptions...)), instanceID
 }
@@ -605,6 +617,12 @@ func warnIfNoLocation(res *resource.Resource) {
 		}
 	}
 	otel.Handle(errors.New("valkeyotelgcp: no location (cloud.region or cloud.availability_zone) was detected, and Google Cloud rejects metric points without one; outside Google Cloud, set it, for example OTEL_RESOURCE_ATTRIBUTES=cloud.region=us-east1"))
+}
+
+// stringAttr returns the value of key in res, or "".
+func stringAttr(res *resource.Resource, key attribute.Key) string {
+	v, _ := res.Set().Value(key)
+	return strings.TrimSpace(v.AsString())
 }
 
 // ClientOptions returns the valkeyotel options that send a client's telemetry through t: the
