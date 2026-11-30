@@ -60,7 +60,7 @@ func newTestReadYourWrites(window time.Duration) (*readYourWrites, *fakeClient) 
 // Without replica reads, every read goes to the primary already, so NewClient doesn't wrap the client.
 func TestNewClientReadYourWritesWithoutReplicaReads(t *testing.T) {
 	noMetadataServer(t)
-	primary := newFakeEndpoint(t, "")
+	primary := newFakeValkey(t)
 	ctx := context.Background()
 	client, err := NewClient(ctx, valkey.ClientOption{InitAddress: []string{primary.addr()}, ForceSingleClient: true},
 		WithReadYourWrites(time.Minute))

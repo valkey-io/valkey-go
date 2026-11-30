@@ -4,27 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"path"
 	"strings"
 	"time"
 
+	"cloud.google.com/go/compute/metadata"
 	"github.com/valkey-io/valkey-go"
 )
 
-// metadataTimeout caps the zone lookup on the metadata server when ctx has no earlier deadline. The GKE metadata
-// server can take a few seconds to answer on a new Pod, so the lookup retries until then. Google's metadata client
-// times out after 5s too.
+// metadataTimeout caps the zone lookup on the metadata server, retries included, when ctx has no earlier deadline:
+// the GKE metadata server can take a few seconds to answer on a new Pod.
 const metadataTimeout = 5 * time.Second
-
-var (
-	// metadataZoneURL is a variable so that tests can use a fake metadata server.
-	metadataZoneURL = "http://169.254.169.254/computeMetadata/v1/instance/zone"
-	// metadataClient doesn't use HTTP proxies: the link-local metadata server is only reachable directly.
-	metadataClient = &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
-)
 
 // WithZoneAwareReads makes NewClient and ResolveClientOption send the read-only commands of a Cluster Mode Enabled
 // instance to replicas in the caller's zone first, then to replicas in other zones, and then to the primary.
@@ -67,7 +58,8 @@ func withZoneAwareReads(ctx context.Context, opt valkey.ClientOption) (valkey.Cl
 
 // DetectCurrentGCPZone returns the GCP zone the caller runs in, such as "us-central1-a".
 // It uses the GCP_ZONE or CLOUD_ZONE environment variable if set, and otherwise asks the
-// Compute Engine metadata server, retrying for up to 5s, or until ctx ends if sooner.
+// Compute Engine metadata server with cloud.google.com/go/compute/metadata, which retries
+// transient failures with backoff, for up to 5s, or until ctx ends if sooner.
 // A full zone resource path, such as "projects/123456789/zones/us-central1-a", is reduced to the zone name.
 // It returns an error if the zone can't be determined, such as outside GCP without GCP_ZONE.
 func DetectCurrentGCPZone(ctx context.Context) (string, error) {
@@ -78,44 +70,11 @@ func DetectCurrentGCPZone(ctx context.Context) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, metadataTimeout)
 	defer cancel()
-	for delay := 100 * time.Millisecond; ; delay = min(2*delay, time.Second) {
-		zone, err := metadataZone(ctx)
-		if err == nil {
-			return zone, nil
-		}
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return "", fmt.Errorf("valkeygcp: GCP zone not found in GCP_ZONE, CLOUD_ZONE or the metadata server: %w: %w", ctx.Err(), err)
-		case <-timer.C:
-		}
-	}
-}
-
-// metadataZone asks the metadata server once for the zone of the caller.
-func metadataZone(ctx context.Context) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, metadataZoneURL, nil)
+	zone, err := metadata.ZoneWithContext(ctx)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("valkeygcp: GCP zone not found in GCP_ZONE, CLOUD_ZONE or the metadata server: %w", err)
 	}
-	req.Header.Set("Metadata-Flavor", "Google")
-	resp, err := metadataClient.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("metadata server: %s", resp.Status)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", err
-	}
-	if zone := zoneName(string(body)); zone != "" {
-		return zone, nil
-	}
-	return "", errors.New("metadata server: empty zone")
+	return zone, nil
 }
 
 // zoneName returns the last element of a zone resource path,

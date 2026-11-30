@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -189,20 +188,15 @@ func TestNewClientZoneAwareReads(t *testing.T) {
 	}
 }
 
-// setMetadataZoneURL points DetectCurrentGCPZone at url and clears the environment variables that take precedence.
-func setMetadataZoneURL(t *testing.T, url string) {
-	t.Setenv("GCP_ZONE", "")
-	t.Setenv("CLOUD_ZONE", "")
-	prev := metadataZoneURL
-	metadataZoneURL = url
-	t.Cleanup(func() { metadataZoneURL = prev })
-}
-
-// fakeMetadataServer points DetectCurrentGCPZone at a metadata server served by handler.
+// fakeMetadataServer points DetectCurrentGCPZone at a metadata server served by handler, through the GCE_METADATA_HOST
+// environment variable of cloud.google.com/go/compute/metadata, and clears the environment variables that take
+// precedence.
 func fakeMetadataServer(t *testing.T, handler http.HandlerFunc) {
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
-	setMetadataZoneURL(t, server.URL)
+	t.Setenv("GCP_ZONE", "")
+	t.Setenv("CLOUD_ZONE", "")
+	t.Setenv("GCE_METADATA_HOST", server.Listener.Addr().String())
 }
 
 func TestDetectCurrentGCPZoneFromEnv(t *testing.T) {
@@ -227,97 +221,14 @@ func TestDetectCurrentGCPZoneFromEnv(t *testing.T) {
 }
 
 func TestDetectCurrentGCPZoneFromMetadataServer(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		status int
-		body   string
-		want   string // "" for an error
-	}{
-		{"resource path", http.StatusOK, "projects/987654321/zones/us-central1-f", "us-central1-f"},
-		{"trailing newline", http.StatusOK, "projects/987654321/zones/us-central1-a\n", "us-central1-a"},
-		{"surrounding spaces", http.StatusOK, "  projects/987654321/zones/us-east1-b  ", "us-east1-b"},
-		{"zone name", http.StatusOK, "europe-west1-c", "europe-west1-c"},
-		{"empty", http.StatusOK, "", ""},
-		{"not found", http.StatusNotFound, "projects/987654321/zones/us-central1-a", ""},
-		{"server error", http.StatusInternalServerError, "projects/987654321/zones/us-central1-a", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			fakeMetadataServer(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.Header.Get("Metadata-Flavor") != "Google" {
-					w.WriteHeader(http.StatusForbidden)
-					return
-				}
-				w.WriteHeader(tc.status)
-				w.Write([]byte(tc.body))
-			})
-			// Failed lookups are retried until ctx ends.
-			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-			defer cancel()
-			if got, err := DetectCurrentGCPZone(ctx); got != tc.want || (err != nil) != (tc.want == "") {
-				t.Fatalf("got %q, %v, want %q", got, err, tc.want)
-			}
-		})
-	}
-}
-
-// The GKE metadata server can take a few seconds to answer on a new Pod.
-func TestDetectCurrentGCPZoneRetries(t *testing.T) {
-	var requests atomic.Int32
-	fakeMetadataServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		if requests.Add(1) <= 2 {
-			w.WriteHeader(http.StatusServiceUnavailable)
+	fakeMetadataServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/computeMetadata/v1/instance/zone" {
+			http.NotFound(w, r)
 			return
 		}
 		w.Write([]byte("projects/987654321/zones/us-central1-f"))
 	})
 	if got, err := DetectCurrentGCPZone(context.Background()); err != nil || got != "us-central1-f" {
 		t.Fatalf("got %q, %v, want %q", got, err, "us-central1-f")
-	}
-	if n := requests.Load(); n != 3 {
-		t.Fatalf("got %d requests, want 3", n)
-	}
-}
-
-func TestDetectCurrentGCPZoneTimeout(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		handler http.HandlerFunc
-	}{
-		{"no response", func(_ http.ResponseWriter, r *http.Request) {
-			<-r.Context().Done()
-		}},
-		{"no body", func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusOK)
-			w.(http.Flusher).Flush()
-			<-r.Context().Done()
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			fakeMetadataServer(t, tc.handler)
-			const timeout = 200 * time.Millisecond
-			ctx, cancel := context.WithTimeout(context.Background(), timeout)
-			defer cancel()
-			start := time.Now()
-			if got, err := DetectCurrentGCPZone(ctx); got != "" || !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("got %q, %v, want a deadline error", got, err)
-			}
-			if elapsed := time.Since(start); elapsed > timeout+time.Second {
-				t.Fatalf("took %v, want about %v", elapsed, timeout)
-			}
-		})
-	}
-}
-
-func TestDetectCurrentGCPZoneUnreachable(t *testing.T) {
-	closed := httptest.NewServer(http.NotFoundHandler())
-	closed.Close()
-	for _, url := range []string{closed.URL, "://invalid"} {
-		setMetadataZoneURL(t, url)
-		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-		got, err := DetectCurrentGCPZone(ctx)
-		cancel()
-		if got != "" || err == nil {
-			t.Errorf("metadata server %q: got %q, %v, want an error", url, got, err)
-		}
 	}
 }

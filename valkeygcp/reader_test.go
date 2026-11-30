@@ -1,14 +1,10 @@
 package valkeygcp
 
 import (
-	"bufio"
 	"context"
-	"io"
-	"net"
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -17,7 +13,7 @@ import (
 
 func TestNewClientReaderEndpoint(t *testing.T) {
 	noMetadataServer(t)
-	primary, reader := newFakeEndpoint(t, ""), newFakeEndpoint(t, "")
+	primary, reader := newFakeValkey(t), newFakeValkey(t)
 	ctx := context.Background()
 	client, err := NewClient(ctx, readerEndpointOption(primary, reader))
 	if err != nil {
@@ -65,14 +61,15 @@ func TestNewClientReaderEndpoint(t *testing.T) {
 
 func TestNewClientReaderEndpointWithoutReplicas(t *testing.T) {
 	noMetadataServer(t)
-	primary, reader := newFakeEndpoint(t, ""), newFakeEndpoint(t, "ERR no replicas found")
+	primary, reader := newFakeValkey(t), newFakeValkey(t)
+	reader.setErrReply("ERR no replicas found")
 	ctx := context.Background()
 	client, err := NewClient(ctx, readerEndpointOption(primary, reader))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer client.Close()
-	if !reader.gotCommand("HELLO") {
+	if reader.command("HELLO") == nil {
 		t.Fatal("NewClient should have tried the reader endpoint")
 	}
 	if err := client.Do(ctx, client.B().Get().Key("k").Build()).Error(); err != nil {
@@ -90,7 +87,8 @@ func TestNewClientReaderEndpointReplicasAdded(t *testing.T) {
 	ctx := context.Background()
 	for _, noReplicas := range []string{"ERR no replicas found", "ERR No replicas available"} {
 		t.Run(noReplicas, func(t *testing.T) {
-			primary, reader := newFakeEndpoint(t, ""), newFakeEndpoint(t, noReplicas)
+			primary, reader := newFakeValkey(t), newFakeValkey(t)
+			reader.setErrReply(noReplicas)
 			client, err := NewClient(ctx, readerEndpointOption(primary, reader), WithReadYourWrites(time.Minute))
 			if err != nil {
 				t.Fatal(err)
@@ -123,7 +121,8 @@ func TestNewClientReaderEndpointReplicasAdded(t *testing.T) {
 func TestNewClientReaderEndpointCloseStopsRetries(t *testing.T) {
 	noMetadataServer(t)
 	shortReaderRetries(t)
-	primary, reader := newFakeEndpoint(t, ""), newFakeEndpoint(t, "ERR no replicas found")
+	primary, reader := newFakeValkey(t), newFakeValkey(t)
+	reader.setErrReply("ERR no replicas found")
 	client, err := NewClient(context.Background(), readerEndpointOption(primary, reader))
 	if err != nil {
 		t.Fatal(err)
@@ -147,7 +146,8 @@ func shortReaderRetries(t *testing.T) {
 
 func TestNewClientReaderEndpointError(t *testing.T) {
 	noMetadataServer(t)
-	primary, reader := newFakeEndpoint(t, ""), newFakeEndpoint(t, "ERR something else")
+	primary, reader := newFakeValkey(t), newFakeValkey(t)
+	reader.setErrReply("ERR something else")
 	client, err := NewClient(context.Background(), readerEndpointOption(primary, reader))
 	if err == nil {
 		client.Close()
@@ -160,7 +160,7 @@ func TestNewClientReaderEndpointError(t *testing.T) {
 
 func TestNewClientReaderEndpointReadYourWrites(t *testing.T) {
 	noMetadataServer(t)
-	primary, reader := newFakeEndpoint(t, ""), newFakeEndpoint(t, "")
+	primary, reader := newFakeValkey(t), newFakeValkey(t)
 	ctx := context.Background()
 	client, err := NewClient(ctx, readerEndpointOption(primary, reader), WithReadYourWrites(time.Minute))
 	if err != nil {
@@ -192,54 +192,24 @@ func noMetadataServer(t *testing.T) {
 	})
 }
 
-// fakeEndpoint is a minimal RESP3 server standing in for a Memorystore endpoint. It answers HELLO with the server
-// information valkey-go reads and the other commands with +OK, or every command with errReply when it is set,
-// and records the commands it receives. Unlike fakeValkey, it can answer with an error.
-type fakeEndpoint struct {
-	ln       net.Listener
-	errReply string
-	mu       sync.Mutex
-	cmds     [][]string
-}
-
-// newFakeEndpoint starts a fakeEndpoint on loopback; it stops when the test ends.
-func newFakeEndpoint(t *testing.T, errReply string) *fakeEndpoint {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := &fakeEndpoint{ln: ln, errReply: errReply}
-	t.Cleanup(func() { _ = ln.Close() })
-	go f.serve()
-	return f
-}
-
-func (f *fakeEndpoint) addr() string { return f.ln.Addr().String() }
-
 // readerEndpointOption returns the ClientOption of an instance with the primary endpoint primary and the reader
 // endpoint reader.
-func readerEndpointOption(primary, reader *fakeEndpoint) valkey.ClientOption {
+func readerEndpointOption(primary, reader *fakeValkey) valkey.ClientOption {
 	return valkey.ClientOption{
 		InitAddress: []string{primary.addr()},
 		Standalone:  valkey.StandaloneOption{ReplicaAddress: []string{reader.addr()}},
 	}
 }
 
-// got reports whether the endpoint received the command cmd.
-func (f *fakeEndpoint) got(cmd ...string) bool {
+// got reports whether the server received the command cmd.
+func (f *fakeValkey) got(cmd ...string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.ContainsFunc(f.cmds, func(c []string) bool { return slices.Equal(c, cmd) })
 }
 
-// gotCommand reports whether the endpoint received a command named name.
-func (f *fakeEndpoint) gotCommand(name string) bool {
-	return f.count(name) > 0
-}
-
-// count returns how many commands named name the endpoint received.
-func (f *fakeEndpoint) count(name string) int {
+// count returns how many commands named name the server received.
+func (f *fakeValkey) count(name string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	n := 0
@@ -249,47 +219,4 @@ func (f *fakeEndpoint) count(name string) int {
 		}
 	}
 	return n
-}
-
-// setErrReply makes the endpoint answer every command with errReply, or normally if errReply is empty.
-func (f *fakeEndpoint) setErrReply(errReply string) {
-	f.mu.Lock()
-	f.errReply = errReply
-	f.mu.Unlock()
-}
-
-func (f *fakeEndpoint) serve() {
-	for {
-		c, err := f.ln.Accept()
-		if err != nil {
-			return
-		}
-		go f.handle(c)
-	}
-}
-
-// handle reads commands with readCommand and answers HELLO with helloReply, both from client_test.go.
-func (f *fakeEndpoint) handle(c net.Conn) {
-	defer func() { _ = c.Close() }()
-	r := bufio.NewReader(c)
-	for {
-		cmd, err := readCommand(r)
-		if err != nil || len(cmd) == 0 {
-			return
-		}
-		f.mu.Lock()
-		f.cmds = append(f.cmds, cmd)
-		errReply := f.errReply
-		f.mu.Unlock()
-		reply := "+OK\r\n"
-		switch {
-		case errReply != "":
-			reply = "-" + errReply + "\r\n"
-		case strings.EqualFold(cmd[0], "HELLO"):
-			reply = helloReply
-		}
-		if _, err := io.WriteString(c, reply); err != nil {
-			return
-		}
-	}
 }
