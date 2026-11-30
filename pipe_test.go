@@ -8000,3 +8000,49 @@ func TestLifetimeTimerCrossTimerConstruction(t *testing.T) {
 		})
 	}
 }
+
+func TestDropsSubscribedAuth(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		server  string
+		version string
+		want    bool
+	}{
+		{name: "8.0.9", server: "valkey", version: "8.0.9", want: false},
+		{name: "8.1.0", server: "valkey", version: "8.1.0", want: false},
+		{name: "8.1.1", server: "valkey", version: "8.1.1", want: true},
+		{name: "8.1.11", server: "valkey", version: "8.1.11", want: true},
+		{name: "8.1.12", server: "valkey", version: "8.1.12", want: false},
+		{name: "8.2.0", server: "valkey", version: "8.2.0", want: false},
+		{name: "9.0.0", server: "valkey", version: "9.0.0", want: true},
+		{name: "9.0.7", server: "valkey", version: "9.0.7", want: true},
+		{name: "9.0.8", server: "valkey", version: "9.0.8", want: false},
+		{name: "9.1.0", server: "valkey", version: "9.1.0", want: true},
+		{name: "9.1.3", server: "valkey", version: "9.1.3", want: true},
+		{name: "9.1.4", server: "valkey", version: "9.1.4", want: false},
+		{name: "9.2.0", server: "valkey", version: "9.2.0", want: false},
+		{name: "10.0.0", server: "valkey", version: "10.0.0", want: false},
+		{name: "redis 9.1.0", server: "redis", version: "9.1.0", want: false},
+		{name: "trailing suffix", server: "valkey", version: "9.1.0-suffix", want: true},
+		{name: "incomplete version", server: "valkey", version: "9.1", want: false},
+		{name: "empty version", server: "valkey", version: "", want: false},
+		{name: "missing version", server: "valkey", want: false},
+		{name: "missing server", version: "9.1.0", want: false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			info := map[string]ValkeyMessage{}
+			if c.server != "" {
+				info["server"] = strmsg('+', c.server)
+			}
+			if c.version != "" {
+				info["version"] = strmsg('+', c.version)
+			}
+			if got := dropsSubscribedAuth(info); got != c.want {
+				t.Fatalf("dropsSubscribedAuth(server=%q, version=%q) = %v, want %v", c.server, c.version, got, c.want)
+			}
+		})
+	}
+	if dropsSubscribedAuth(nil) {
+		t.Fatal("dropsSubscribedAuth(nil) = true, want false")
+	}
+}
