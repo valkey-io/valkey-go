@@ -17,15 +17,12 @@
 //   - OTEL_RESOURCE_ATTRIBUTES=service.instance.id=copy-a: a fixed ID for this copy. Starting
 //     two copies with the same ID is the control case of the two-copies test: their points
 //     collide. Without it, each copy generates its own ID, which is logged at startup.
-//   - OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317: send to a local collector instead.
 //   - OTEL_METRIC_EXPORT_INTERVAL=10000 and OTEL_TRACES_SAMPLER=always_on: the interval (in
 //     milliseconds) and the sampler, when the two settings above aren't set.
 //   - OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION=base2_exponential_bucket_histogram:
 //     exponential latency histograms instead of the fixed buckets.
-//
-// And two Google settings: VALKEYOTEL_GCP_CREDENTIALS=on attaches Google credentials for a
-// Private Service Connect endpoint with a custom DNS name, and GOOGLE_CLOUD_QUOTA_PROJECT
-// names the quota project when the credentials are a user's rather than a service account's.
+//   - OTEL_EXPORTER_OTLP_HEADERS=x-goog-user-project=PROJECT_ID: the quota project, which
+//     Google needs when the credentials are a user's rather than a service account's.
 //
 // Every 200ms it writes a key, reads it back, reads a hot key through the client-side cache
 // (DoCache) and reads a key that doesn't exist. Each round stops after 5 seconds, so a network

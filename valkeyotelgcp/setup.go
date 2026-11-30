@@ -2,8 +2,8 @@
 // Trace, with defaults that suit Memorystore for Valkey.
 //
 // It uses the standard OpenTelemetry OTLP exporters with Google Cloud's OTLP endpoint, the
-// Telemetry API, and Application Default Credentials. Setup creates the meter and tracer
-// providers once per process. Its clients come from Telemetry.NewClient, or from
+// Telemetry API, over TLS and with Application Default Credentials. Setup creates the meter
+// and tracer providers once per process. Its clients come from Telemetry.NewClient, or from
 // valkeyotel.NewClient with Telemetry.ClientOptions:
 //
 //	tel, err := valkeyotelgcp.Setup(ctx, valkeyotelgcp.Options{
@@ -24,7 +24,9 @@
 //
 // Setup changes nothing global unless Options.SetGlobal asks it to. An application that
 // already has OpenTelemetry providers passes them in Options: Setup then creates no exporters
-// of its own, and NewResource gives those providers what Google Cloud needs.
+// of its own, and NewResource gives those providers what Google Cloud needs. That is also the
+// way to send to an OpenTelemetry Collector, or to Private Service Connect behind a custom DNS
+// name: Setup's own exporters send only to Google API hosts.
 //
 // The metrics are the ones valkeyotel records, such as valkey_command_duration_seconds and
 // valkey_do_cache_hits. Cloud Monitoring stores them in Google Cloud Managed Service for
@@ -79,9 +81,13 @@ const (
 )
 
 // MinMetricInterval is the shortest metric interval accepted, from Options.MetricInterval or
-// OTEL_METRIC_EXPORT_INTERVAL, when metrics go to Google Cloud: Cloud Monitoring accepts one
-// point per time series every 5 seconds.
+// OTEL_METRIC_EXPORT_INTERVAL: Cloud Monitoring accepts one point per time series every 5
+// seconds.
 const MinMetricInterval = 5 * time.Second
+
+// minMetricInterval is the shortest interval Setup accepts, MinMetricInterval. It is a
+// variable so tests can send more often.
+var minMetricInterval = MinMetricInterval
 
 // InstanceAttribute is the attribute that Options.MemorystoreInstance adds to every valkey-go
 // metric and span. It avoids "instance", which Google Cloud reserves for the copy of the
@@ -122,17 +128,13 @@ type Options struct {
 	// Default Credentials. User credentials (gcloud auth application-default login) name no
 	// project, so with them one of the others must be set.
 	ProjectID string
-	// Endpoint is where the OTLP exporters send: host:port (TLS), or a URL, https:// for TLS or
-	// http:// for a plaintext local collector. Empty means OTEL_EXPORTER_OTLP_METRICS_ENDPOINT
-	// or OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, then OTEL_EXPORTER_OTLP_ENDPOINT, then
-	// TelemetryEndpoint.
+	// Endpoint is the Telemetry API endpoint, as host or host:port: TelemetryEndpoint, the
+	// default, a regional telemetry.REGION.rep.googleapis.com:443, or a Private Service Connect
+	// name such as telemetry-myendpoint.p.googleapis.com:443. Only Google API hosts
+	// (*.googleapis.com) are accepted; Setup always sends over TLS, with Application Default
+	// Credentials, and OTEL_EXPORTER_OTLP_ENDPOINT doesn't apply. To send anywhere else, pass
+	// your own providers in MeterProvider and TracerProvider.
 	Endpoint string
-	// GoogleCredentials says when Google credentials go with the requests; see
-	// CredentialsMode. The default, CredentialsDefault, reads CredentialsEnv, else uses
-	// CredentialsAuto: credentials for *.googleapis.com endpoints only. With user credentials
-	// (gcloud auth application-default login), Google also needs a quota project:
-	// GOOGLE_CLOUD_QUOTA_PROJECT, else the quota_project_id of the credentials file.
-	GoogleCredentials CredentialsMode
 
 	// Who is sending
 
@@ -169,7 +171,7 @@ type Options struct {
 
 	// MetricInterval is how often metrics are sent. Zero or negative means
 	// OTEL_METRIC_EXPORT_INTERVAL, else DefaultMetricInterval. Shorter intervals cost more;
-	// below MinMetricInterval, from either place, is an error when metrics go to Google Cloud.
+	// below MinMetricInterval, from either place, is an error.
 	MetricInterval time.Duration
 	// TraceSampleRatio is the share of new traces that are sampled, from 0 to 1. Zero means
 	// OTEL_TRACES_SAMPLER and OTEL_TRACES_SAMPLER_ARG, else DefaultTraceSampleRatio; negative
@@ -234,9 +236,8 @@ var findCredentials = func(ctx context.Context) (*google.Credentials, error) {
 var detectors = func() []resource.Detector { return []resource.Detector{gcpdetector.NewDetector()} }
 
 // Setup creates the meter and tracer providers that send valkey-go's metrics to Cloud
-// Monitoring and its traces to Cloud Trace, through the Telemetry API, or to the endpoint and
-// providers that Options and the OTEL_* environment variables choose. ctx bounds the
-// environment detection.
+// Monitoring and its traces to Cloud Trace, through the Telemetry API (Options.Endpoint), over
+// TLS and with Application Default Credentials. ctx bounds the environment detection.
 //
 // Setup changes nothing global unless Options.SetGlobal is set. Errors while sending, such as
 // a missing permission, go to OpenTelemetry's global error handler, which logs them.
@@ -253,55 +254,42 @@ func Setup(ctx context.Context, opt Options) (*Telemetry, error) {
 	// OTEL_METRICS_EXPORTER and OTEL_TRACES_EXPORTER apply only to the providers Setup creates.
 	var metricsOff, tracesOff bool
 	if sendMetrics {
-		if metricsOff, err = exporterOff(signalMetrics); err != nil {
+		if metricsOff, err = exporterOff("OTEL_METRICS_EXPORTER"); err != nil {
 			return nil, err
 		}
 		sendMetrics = !metricsOff
 	}
 	if sendTraces {
-		if tracesOff, err = exporterOff(signalTraces); err != nil {
+		if tracesOff, err = exporterOff("OTEL_TRACES_EXPORTER"); err != nil {
 			return nil, err
 		}
 		sendTraces = !tracesOff
 	}
 
-	var metricTarget, traceTarget target
-	if sendMetrics {
-		if metricTarget, err = resolveTarget(opt.Endpoint, signalMetrics, opt.GoogleCredentials); err != nil {
+	// The endpoint, the credentials and a project are needed only for the providers Setup
+	// creates.
+	t := &Telemetry{}
+	var endpoint string
+	var creds *google.Credentials
+	var res *resource.Resource
+	if sendMetrics || sendTraces {
+		if endpoint, err = googleEndpoint(opt.Endpoint); err != nil {
 			return nil, err
 		}
-		if interval := cmp.Or(opt.MetricInterval, envMetricInterval()); metricTarget.google && interval > 0 && interval < MinMetricInterval {
+		if interval := cmp.Or(opt.MetricInterval, envMetricInterval()); sendMetrics && interval > 0 && interval < minMetricInterval {
 			return nil, fmt.Errorf("valkeyotelgcp: metric interval %v is shorter than %v, the shortest interval Cloud Monitoring accepts", interval, MinMetricInterval)
 		}
-	}
-	if sendTraces {
-		if traceTarget, err = resolveTarget(opt.Endpoint, signalTraces, opt.GoogleCredentials); err != nil {
-			return nil, err
-		}
-	}
-
-	// Google credentials and a project are needed only when data goes straight to Google.
-	toGoogle := (sendMetrics && metricTarget.credentials) || (sendTraces && traceTarget.credentials)
-	var creds *google.Credentials
-	var credsProject string
-	if toGoogle {
 		// The credentials refresh their tokens for the life of the process, so they must not
 		// inherit ctx's cancellation.
 		if creds, err = findCredentials(context.WithoutCancel(ctx)); err != nil {
 			return nil, fmt.Errorf("valkeyotelgcp: Application Default Credentials not found: %w", err)
 		}
-		credsProject = creds.ProjectID
+		res, t.instanceID = buildResource(ctx, opt, creds.ProjectID)
+		if stringAttr(res, projectAttribute) == "" {
+			return nil, errors.New("valkeyotelgcp: no project: set Options.ProjectID, GOOGLE_CLOUD_PROJECT or gcp.project_id in OTEL_RESOURCE_ATTRIBUTES, or use credentials that name a project")
+		}
 	}
-
-	t := &Telemetry{}
-	var res *resource.Resource
-	if sendMetrics || sendTraces { // otherwise the application's providers have their own resource
-		res, t.instanceID = buildResource(ctx, opt, credsProject)
-	}
-	if toGoogle && stringAttr(res, projectAttribute) == "" {
-		return nil, errors.New("valkeyotelgcp: no project: set Options.ProjectID, GOOGLE_CLOUD_PROJECT or gcp.project_id in OTEL_RESOURCE_ATTRIBUTES, or use credentials that name a project")
-	}
-	if sendMetrics && metricTarget.google {
+	if sendMetrics {
 		warnIfNoLocation(res)
 	}
 
@@ -311,17 +299,19 @@ func Setup(ctx context.Context, opt Options) (*Telemetry, error) {
 	case metricsOff:
 		t.meterProvider = metricnoop.NewMeterProvider() // OTEL_METRICS_EXPORTER=none
 	default:
-		exporter, err := newMetricExporter(ctx, metricTarget, creds)
+		exporter, err := newMetricExporter(ctx, endpoint, creds)
 		if err != nil {
 			return nil, fmt.Errorf("valkeyotelgcp: metric exporter: %w", err)
 		}
-		var readerOpts []sdkmetric.PeriodicReaderOption
+		// The reader splits every collection, ForceFlush and Shutdown included, into requests
+		// the Telemetry API accepts, and gives each its own timeout.
+		readerOpts := []sdkmetric.PeriodicReaderOption{sdkmetric.WithMaxExportBatchSize(maxDataPointsPerRequest)}
 		if opt.MetricInterval > 0 { // otherwise the reader reads OTEL_METRIC_EXPORT_INTERVAL
 			readerOpts = append(readerOpts, sdkmetric.WithInterval(opt.MetricInterval))
 		}
 		t.ownMeter = sdkmetric.NewMeterProvider(
 			sdkmetric.WithResource(res),
-			sdkmetric.WithReader(sdkmetric.NewPeriodicReader(splitExporter{exporter, maxDataPointsPerRequest}, readerOpts...)),
+			sdkmetric.WithReader(sdkmetric.NewPeriodicReader(exporter, readerOpts...)),
 		)
 		t.meterProvider = t.ownMeter
 	}
@@ -332,7 +322,7 @@ func Setup(ctx context.Context, opt Options) (*Telemetry, error) {
 	case opt.TracerProvider != nil:
 		t.tracerProvider = opt.TracerProvider
 	default:
-		exporter, err := newSpanExporter(ctx, traceTarget, creds)
+		exporter, err := newSpanExporter(ctx, endpoint, creds)
 		if err != nil {
 			_ = t.Shutdown(ctx)
 			return nil, fmt.Errorf("valkeyotelgcp: trace exporter: %w", err)
@@ -363,11 +353,10 @@ func sdkDisabled() bool {
 	return strings.EqualFold(strings.TrimSpace(os.Getenv("OTEL_SDK_DISABLED")), "true")
 }
 
-// exporterOff reads OTEL_METRICS_EXPORTER or OTEL_TRACES_EXPORTER: "none" turns the signal
-// off, and "otlp" or no value sends it. Setup sends only OTLP, so any other value is an error
-// rather than being ignored.
-func exporterOff(sig signal) (bool, error) {
-	name := "OTEL_" + string(sig) + "_EXPORTER"
+// exporterOff reads name, OTEL_METRICS_EXPORTER or OTEL_TRACES_EXPORTER: "none" turns the
+// signal off, and "otlp" or no value sends it. Setup sends only OTLP, so any other value is an
+// error rather than being ignored.
+func exporterOff(name string) (bool, error) {
 	switch v := strings.ToLower(strings.TrimSpace(os.Getenv(name))); v {
 	case "", "otlp":
 		return false, nil
@@ -421,17 +410,6 @@ func normalize(opt Options) (Options, error) {
 	opt.ResourceAttributes = slices.Clone(opt.ResourceAttributes)
 	opt.MetricAttributes = slices.Clone(opt.MetricAttributes)
 	opt.TraceAttributes = slices.Clone(opt.TraceAttributes)
-	switch opt.GoogleCredentials {
-	case CredentialsDefault:
-		mode, err := credentialsFromEnv()
-		if err != nil {
-			return Options{}, err
-		}
-		opt.GoogleCredentials = mode
-	case CredentialsAuto, CredentialsOn, CredentialsOff:
-	default:
-		return Options{}, fmt.Errorf("valkeyotelgcp: unknown GoogleCredentials %d", opt.GoogleCredentials)
-	}
 	return opt, nil
 }
 

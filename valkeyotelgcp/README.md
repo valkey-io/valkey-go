@@ -2,9 +2,9 @@
 
 Package `valkeyotelgcp` sends [`valkeyotel`](../valkeyotel)'s metrics to **Cloud Monitoring** and its traces to **Cloud Trace**, with defaults that suit Memorystore for Valkey. One call at startup wires it up.
 
-It uses the standard OpenTelemetry OTLP exporters and Google Cloud's OTLP endpoint, the [Telemetry API](https://cloud.google.com/stackdriver/docs/reference/telemetry/overview) (`telemetry.googleapis.com`). Google's older Go exporters for Cloud Monitoring and Cloud Trace are deprecated.
+It uses the standard OpenTelemetry OTLP exporters and Google Cloud's OTLP endpoint, the [Telemetry API](https://cloud.google.com/stackdriver/docs/reference/telemetry/overview) (`telemetry.googleapis.com`), over TLS and with Application Default Credentials. Google's older Go exporters for Cloud Monitoring and Cloud Trace are deprecated.
 
-`valkeyotel` doesn't import this package, so applications that don't use it don't link gRPC or the exporters.
+It is a module of its own, so applications that use only `valkeyotel` don't get its dependencies, such as gRPC and the exporters.
 
 ## Quickstart
 
@@ -34,14 +34,13 @@ For each setting, a value in `Options` wins, then the standard OpenTelemetry env
 | Setting | `Options` field | Environment variable | Default |
 |---|---|---|---|
 | Project that receives the data | `ProjectID` | `gcp.project_id` in `OTEL_RESOURCE_ATTRIBUTES`, then `GOOGLE_CLOUD_PROJECT` | The project of Application Default Credentials |
-| Endpoint | `Endpoint` | `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, then `OTEL_EXPORTER_OTLP_ENDPOINT` | `telemetry.googleapis.com:443` |
-| Google credentials | `GoogleCredentials` | `VALKEYOTEL_GCP_CREDENTIALS` (`auto`, `on` or `off`; anything else is an error) | `auto`: for `*.googleapis.com` endpoints only |
+| Endpoint | `Endpoint` | — | `telemetry.googleapis.com:443`; see [Endpoints and credentials](#endpoints-and-credentials) |
 | Service name (`job` label) | `ServiceName` | `OTEL_SERVICE_NAME`, or `service.name` in `OTEL_RESOURCE_ATTRIBUTES` | `unknown_service:<executable>` |
 | ID of this running copy (`instance` label) | `ServiceInstanceID` | `service.instance.id` in `OTEL_RESOURCE_ATTRIBUTES` | Generated; see [One ID per running copy](#one-id-per-running-copy) |
 | Other resource attributes | `ResourceAttributes` | `OTEL_RESOURCE_ATTRIBUTES` | The detected environment |
 | Memorystore instance label | `MemorystoreInstance` | — | None |
 | Extra labels on valkey-go metrics and spans | `MetricAttributes`, `TraceAttributes` | — | None |
-| How often metrics are sent | `MetricInterval` | `OTEL_METRIC_EXPORT_INTERVAL` (milliseconds) | 60 s; at least 5 s when sending to Google |
+| How often metrics are sent | `MetricInterval` | `OTEL_METRIC_EXPORT_INTERVAL` (milliseconds) | 60 s; at least 5 s |
 | Share of new traces sampled | `TraceSampleRatio` (negative turns tracing off) | `OTEL_TRACES_SAMPLER` and `OTEL_TRACES_SAMPLER_ARG` | 1%, and always when the parent span is sampled |
 | Latency buckets | `LatencyBuckets` | — | 100 µs to 10 s (`DefaultLatencyBuckets()`) |
 | The application's own providers | `MeterProvider`, `TracerProvider` | — | Setup creates its own |
@@ -51,28 +50,30 @@ For each setting, a value in `Options` wins, then the standard OpenTelemetry env
 
 - `ResourceAttributes` win over `OTEL_RESOURCE_ATTRIBUTES`, and `ServiceName`, `ServiceInstanceID` and `ProjectID` win over the same attributes in `ResourceAttributes`.
 - `MetricAttributes` and `TraceAttributes` are added next to `valkey.instance`, which wins over one with the same key. Keep them few and fixed: each distinct set of values is its own time series. Don't pass `valkeyotel.MetricAttrs` or `valkeyotel.TraceAttrs` to `tel.NewClient`: they replace the attributes that came before them, `valkey.instance` included.
-- An invalid `OTEL_*` variable counts as unset, except for the exporter and protocol settings (see below). For example, an unknown `OTEL_TRACES_SAMPLER` gets the 1% default, rather than OpenTelemetry's fallback, which samples every trace.
+- An invalid `OTEL_*` variable counts as unset, except for `OTEL_METRICS_EXPORTER` and `OTEL_TRACES_EXPORTER` (see below). For example, an unknown `OTEL_TRACES_SAMPLER` gets the 1% default, rather than OpenTelemetry's fallback, which samples every trace.
 - Command latency gets `LatencyBuckets` only from a `valkeyotel` that includes the `WithHistogramOption` fix for command latency, which ships in the same release as the first `valkeyotelgcp`. With `valkeyotel` v1.0.80 or older, only dial latency gets them, and command latency keeps valkeyotel's default buckets.
-- The exporters read the other `OTEL_EXPORTER_OTLP_*` variables as usual: headers, timeout, compression, and `OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION=base2_exponential_bucket_histogram` for exponential latency histograms instead of fixed buckets.
-- Setup sends OTLP over gRPC. `OTEL_METRICS_EXPORTER` and `OTEL_TRACES_EXPORTER` can be `otlp`, the same as unset, or `none`, which turns that signal off. `OTEL_EXPORTER_OTLP_PROTOCOL`, and its `_METRICS_` and `_TRACES_` variants, can only be `grpc`. Any other value is an error rather than being ignored. A collector must accept OTLP/gRPC, usually on port 4317. None of these apply to providers passed in `Options`.
+- The exporters read the other `OTEL_EXPORTER_OTLP_*` variables as usual: headers (see the quota project below), timeout, compression, and `OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION=base2_exponential_bucket_histogram` for exponential latency histograms instead of fixed buckets. The endpoint, insecure and protocol variables don't apply: Setup always sends OTLP over gRPC and TLS to `Options.Endpoint`.
+- `OTEL_METRICS_EXPORTER` and `OTEL_TRACES_EXPORTER` can be `otlp`, the same as unset, or `none`, which turns that signal off. Any other value is an error rather than being ignored. They don't apply to providers passed in `Options`.
 
 **Why every 60 seconds:** it's OpenTelemetry's default. Nothing is sampled: every command is counted and timed in memory, and the interval only says how often the totals are sent. Cloud Monitoring charts work at the minute level, and every send costs one sample or more per time series. Use a shorter interval for tests.
 
 ## Endpoints and credentials
 
-Google credentials follow the endpoint that's actually used, wherever it was set:
+Setup sends only to Google, over TLS, with the access token of Application Default Credentials on every request. `Options.Endpoint` chooses the Telemetry API endpoint, as `host` or `host:port`:
 
-| Endpoint | Google credentials, with the default `auto` |
+| Endpoint | Notes |
 |---|---|
-| `telemetry.googleapis.com:443`, the default | Attached |
-| A regional endpoint, `telemetry.REGION.rep.googleapis.com:443` | Attached. It stores only the metric points whose location is in its region |
-| Private Service Connect, `telemetry-ENDPOINT.p.googleapis.com:443` | Attached |
-| Private Service Connect behind a custom DNS name | Not attached, so a Google token never goes to a host that may not be Google's. Set `GoogleCredentials: valkeyotelgcp.CredentialsOn` or `VALKEYOTEL_GCP_CREDENTIALS=on`: the token is attached, and `telemetry.googleapis.com` is sent as the TLS server name and `:authority`, as Google requires |
-| A local OpenTelemetry Collector, such as `http://localhost:4317` | Not attached: the collector authenticates to Google itself |
+| `telemetry.googleapis.com:443` | The default |
+| `telemetry.REGION.rep.googleapis.com:443` | A regional endpoint. It stores only the metric points whose location is in its region |
+| `telemetry-ENDPOINT.p.googleapis.com:443` | Private Service Connect |
 
-A URL uses TLS with `https://` and plaintext with `http://`. A `host:port` endpoint uses TLS, unless `OTEL_EXPORTER_OTLP_INSECURE=true`. Credentials are never sent in plaintext. A plaintext Google endpoint, such as `http://telemetry.googleapis.com:443` or the default with `OTEL_EXPORTER_OTLP_INSECURE=true` left over from a collector setup, is an error, because Google accepts only TLS; `GoogleCredentials: valkeyotelgcp.CredentialsOff` allows it. Setup looks up the credentials and the project only when it attaches credentials, so an application that sends to a collector needs neither.
+Any other host is an error, so a Google token never goes to a host that isn't Google's. To send to an OpenTelemetry Collector, or to Private Service Connect behind a custom DNS name, create the providers and their exporters yourself and pass them in `Options`; see [Applications that already use OpenTelemetry](#applications-that-already-use-opentelemetry).
 
-**Project and quota project.** Service accounts, as on Compute Engine, GKE and Cloud Run, need nothing more. User credentials (`gcloud auth application-default login`), for example on a laptop, name no project: set `GOOGLE_CLOUD_PROJECT` (or `Options.ProjectID`). They also need a quota project: set `GOOGLE_CLOUD_QUOTA_PROJECT`, or run `gcloud auth application-default set-quota-project PROJECT_ID`. Setup sends it in the `x-goog-user-project` header, unless `OTEL_EXPORTER_OTLP_HEADERS` already does: Google rejects requests that carry it twice.
+**Project and quota project.** Service accounts, as on Compute Engine, GKE and Cloud Run, need nothing more. User credentials (`gcloud auth application-default login`), for example on a laptop, name no project: set `GOOGLE_CLOUD_PROJECT` (or `Options.ProjectID`). They also need a quota project, which the exporters send from `OTEL_EXPORTER_OTLP_HEADERS`:
+
+```bash
+export OTEL_EXPORTER_OTLP_HEADERS=x-goog-user-project=PROJECT_ID
+```
 
 ## One ID per running copy
 
@@ -114,13 +115,13 @@ tel, err := valkeyotelgcp.Setup(ctx, valkeyotelgcp.Options{MeterProvider: mp, Tr
   - **Stopping:** Cloud Run sends `SIGTERM` 10 seconds before it stops an instance. No send follows the last one, so if it's refused, the counts since the previous send are lost. To space it too, on `SIGTERM` stop calling `tel.Flush` from requests and let running flushes finish, then call it once, wait 5 seconds, and call `tel.Shutdown` with the time that's left. The flush restarts the periodic timer, so with a `MetricInterval` above 5 seconds nothing is sent in between. With the default cumulative metrics, the final send also carries the totals when that flush was refused; with delta metrics, a refused flush loses its interval. `Shutdown` is safe to call more than once, so the `defer tel.Shutdown(...)` from the quickstart can stay.
   - For a strict guarantee, pass a meter provider whose reader the application controls (see [Applications that already use OpenTelemetry](#applications-that-already-use-opentelemetry)), and keep all its collections, the final one included, at least 5 seconds apart.
 - **GKE:** the `namespace` label stays empty unless the pod sets `k8s.namespace.name` in `OTEL_RESOURCE_ATTRIBUTES`, for example from the Kubernetes downward API.
-- **Outside Google Cloud** (a laptop, CI or another cloud): set the location (see below) and, with user credentials, the quota project.
+- **Outside Google Cloud** (a laptop, CI or another cloud): set the location (see below) and, with user credentials, the project and the quota project (see [Endpoints and credentials](#endpoints-and-credentials)).
 
 ## Making sure the data arrives
 
-- **Location.** Google Cloud rejects metric points without one. On Google Cloud it's detected; elsewhere, set it, for example `OTEL_RESOURCE_ATTRIBUTES=cloud.region=us-east1`. Setup logs a warning when metrics go to Google without a location.
-- **200 data points per request.** That's the Telemetry API's limit, and the OTLP exporter sends each interval in a single request. Setup splits larger intervals into several requests.
-- **One point every 5 seconds.** That's the most Cloud Monitoring accepts per time series, so Setup refuses a shorter interval when metrics go to the Telemetry API.
+- **Location.** Google Cloud rejects metric points without one. On Google Cloud it's detected; elsewhere, set it, for example `OTEL_RESOURCE_ATTRIBUTES=cloud.region=us-east1`. Setup logs a warning when it sends metrics without a location.
+- **200 data points per request.** That's the Telemetry API's limit. Setup's periodic reader splits larger collections into several requests (OpenTelemetry's `WithMaxExportBatchSize`).
+- **One point every 5 seconds.** That's the most Cloud Monitoring accepts per time series, so Setup refuses a shorter interval.
 - **No reserved labels.** `location`, `cluster`, `namespace`, `job`, `instance` and `project_id` belong to `prometheus_target`, so the instance label is `valkey.instance`.
 - **Errors.** A failed send, for example because of a missing role, never affects valkey-go's commands. Temporary errors are retried within the exporter's timeout, 10 seconds by default (`OTEL_EXPORTER_OTLP_TIMEOUT`); after that, the send is dropped. The metrics are cumulative by default, so the next send still carries the full totals, and no counts are lost; with `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta`, a dropped send loses that interval's counts. Errors go to OpenTelemetry's error handler, which logs them; `otel.SetErrorHandler` sends them elsewhere.
 - **The first write to a project.** Cloud Monitoring creates each metric's definition the first time it receives the metric. Copies that start at the same moment can then get `Too many concurrent edits to the metric` once. Google returns it as `InvalidArgument`, so it isn't retried: that copy loses one interval, and its next send goes through. It doesn't happen again once the definitions exist.

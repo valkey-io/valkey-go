@@ -121,16 +121,17 @@ type fakeCloud struct {
 	metrics *captureExporter
 	spans   *tracetest.InMemoryExporter
 
-	mu           sync.Mutex
-	metricTarget target
-	traceTarget  target
-	credLookups  int
+	mu             sync.Mutex
+	metricEndpoint string
+	traceEndpoint  string
+	credLookups    int
 }
 
-func (f *fakeCloud) targets() (metricTarget, traceTarget target, credLookups int) {
+// endpoints returns where Setup sent each signal, and how often it looked up the credentials.
+func (f *fakeCloud) endpoints() (metricEndpoint, traceEndpoint string, credLookups int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.metricTarget, f.traceTarget, f.credLookups
+	return f.metricEndpoint, f.traceEndpoint, f.credLookups
 }
 
 // otelEnv lists the environment variables Setup and the exporters read. fakeGoogleCloud clears
@@ -144,7 +145,7 @@ var otelEnv = []string{
 	"OTEL_EXPORTER_OTLP_PROTOCOL", "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL", "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL",
 	"OTEL_METRICS_EXPORTER", "OTEL_TRACES_EXPORTER",
 	"OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION",
-	"OTEL_METRIC_EXPORT_INTERVAL", "OTEL_TRACES_SAMPLER", "OTEL_TRACES_SAMPLER_ARG", CredentialsEnv, quotaProjectEnv, projectEnv,
+	"OTEL_METRIC_EXPORT_INTERVAL", "OTEL_TRACES_SAMPLER", "OTEL_TRACES_SAMPLER_ARG", projectEnv,
 }
 
 // fakeGoogleCloud replaces Application Default Credentials (project "adc-project") and the
@@ -166,15 +167,15 @@ func fakeGoogleCloud(t *testing.T) *fakeCloud {
 			TokenSource: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "test-token"}),
 		}, nil
 	}
-	newMetricExporter = func(_ context.Context, tg target, _ *google.Credentials) (sdkmetric.Exporter, error) {
+	newMetricExporter = func(_ context.Context, endpoint string, _ *google.Credentials) (sdkmetric.Exporter, error) {
 		f.mu.Lock()
-		f.metricTarget = tg
+		f.metricEndpoint = endpoint
 		f.mu.Unlock()
 		return f.metrics, nil
 	}
-	newSpanExporter = func(_ context.Context, tg target, _ *google.Credentials) (sdktrace.SpanExporter, error) {
+	newSpanExporter = func(_ context.Context, endpoint string, _ *google.Credentials) (sdktrace.SpanExporter, error) {
 		f.mu.Lock()
-		f.traceTarget = tg
+		f.traceEndpoint = endpoint
 		f.mu.Unlock()
 		return keepSpans{f.spans}, nil
 	}
@@ -269,7 +270,7 @@ func TestNormalize(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Interval and sampling stay unset here: Setup leaves them to the OTEL_* variables first.
-	if opt.MetricInterval != 0 || opt.TraceSampleRatio != 0 || !slices.Equal(opt.LatencyBuckets, DefaultLatencyBuckets()) || opt.GoogleCredentials != CredentialsAuto {
+	if opt.MetricInterval != 0 || opt.TraceSampleRatio != 0 || !slices.Equal(opt.LatencyBuckets, DefaultLatencyBuckets()) {
 		t.Errorf("defaults = %+v", opt)
 	}
 	// DefaultLatencyBuckets returns a copy, so changing it changes no default.
@@ -283,8 +284,8 @@ func TestNormalize(t *testing.T) {
 	}
 
 	buckets := []float64{.001, .002}
-	opt, err = normalize(Options{MetricInterval: 10 * time.Second, TraceSampleRatio: -1, LatencyBuckets: buckets, GoogleCredentials: CredentialsOff})
-	if err != nil || opt.MetricInterval != 10*time.Second || opt.TraceSampleRatio != -1 || !slices.Equal(opt.LatencyBuckets, buckets) || opt.GoogleCredentials != CredentialsOff {
+	opt, err = normalize(Options{MetricInterval: 10 * time.Second, TraceSampleRatio: -1, LatencyBuckets: buckets})
+	if err != nil || opt.MetricInterval != 10*time.Second || opt.TraceSampleRatio != -1 || !slices.Equal(opt.LatencyBuckets, buckets) {
 		t.Fatalf("explicit options = %+v, %v", opt, err)
 	}
 	buckets[0] = 5
@@ -295,26 +296,12 @@ func TestNormalize(t *testing.T) {
 		t.Errorf("a negative MetricInterval = %v, want 0 (unset)", opt.MetricInterval)
 	}
 
-	t.Setenv(CredentialsEnv, "on")
-	if opt, err := normalize(Options{}); err != nil || opt.GoogleCredentials != CredentialsOn {
-		t.Errorf("%s=on: got %v, %v", CredentialsEnv, opt.GoogleCredentials, err)
-	}
-	if opt, err := normalize(Options{GoogleCredentials: CredentialsOff}); err != nil || opt.GoogleCredentials != CredentialsOff {
-		t.Errorf("Options wins over %s: got %v, %v", CredentialsEnv, opt.GoogleCredentials, err)
-	}
-	t.Setenv(CredentialsEnv, "sometimes")
-	if _, err := normalize(Options{}); err == nil {
-		t.Errorf("%s=sometimes was accepted", CredentialsEnv)
-	}
-	t.Setenv(CredentialsEnv, "")
-
 	for _, bad := range []Options{
 		{TraceSampleRatio: 1.5},
 		{TraceSampleRatio: math.NaN()},
 		{LatencyBuckets: []float64{.002, .001}},
 		{LatencyBuckets: []float64{.001, .001}},
 		{LatencyBuckets: []float64{.001, math.Inf(1)}},
-		{GoogleCredentials: 99},
 	} {
 		if _, err := normalize(bad); err == nil {
 			t.Errorf("normalize(%+v) returned no error", bad)
@@ -450,7 +437,7 @@ func TestNewResource(t *testing.T) {
 	if resourceString(res, string(serviceInstanceIDKey)) == "" {
 		t.Error("no service.instance.id")
 	}
-	if _, _, lookups := f.targets(); lookups != 1 {
+	if _, _, lookups := f.endpoints(); lookups != 1 {
 		t.Errorf("%d credential lookups, want 1", lookups)
 	}
 	if got := resourceString(NewResource(context.Background(), Options{ProjectID: "mine"}), projectAttribute); got != "mine" {
@@ -460,7 +447,7 @@ func TestNewResource(t *testing.T) {
 	if got := resourceString(NewResource(context.Background(), Options{}), projectAttribute); got != "env-project" {
 		t.Errorf("%s: got %q", projectEnv, got)
 	}
-	if _, _, lookups := f.targets(); lookups != 1 {
+	if _, _, lookups := f.endpoints(); lookups != 1 {
 		t.Errorf("%d credential lookups, want still 1: %s names the project", lookups, projectEnv)
 	}
 }
@@ -552,50 +539,60 @@ func TestSetup_Project(t *testing.T) {
 			t.Errorf("%s = %q, want env-project", projectAttribute, got)
 		}
 	})
-	t.Run("a local collector needs neither credentials nor a project", func(t *testing.T) {
-		f := fakeGoogleCloud(t)
-		findCredentials = func(context.Context) (*google.Credentials, error) { return nil, errors.New("no ADC here") }
-		tel := setup(t, Options{Endpoint: "http://localhost:4317"})
-		recordOne(t, tel)
-		shutdown(t, tel)
-		mt, tt, _ := f.targets()
-		if mt.credentials || tt.credentials || !mt.insecure {
-			t.Errorf("targets = %+v / %+v, want plaintext without credentials", mt, tt)
-		}
-		if got := f.metrics.resourceValue(t, projectAttribute); got != "" {
-			t.Errorf("%s = %q, want none", projectAttribute, got)
-		}
-	})
 }
 
 func TestSetup_Endpoints(t *testing.T) {
 	t.Run("the Telemetry API by default, with credentials", func(t *testing.T) {
 		f := fakeGoogleCloud(t)
 		shutdown(t, setup(t, Options{}))
-		mt, tt, lookups := f.targets()
-		if mt.endpoint != TelemetryEndpoint || tt.endpoint != TelemetryEndpoint || !mt.credentials || !tt.credentials || lookups != 1 {
-			t.Errorf("targets = %+v / %+v, %d credential lookups", mt, tt, lookups)
+		if me, te, lookups := f.endpoints(); me != TelemetryEndpoint || te != TelemetryEndpoint || lookups != 1 {
+			t.Errorf("endpoints %q / %q, %d credential lookups; want %s for both and 1", me, te, lookups, TelemetryEndpoint)
 		}
 	})
-	t.Run("OTEL_EXPORTER_OTLP_ENDPOINT, then the per-signal variables", func(t *testing.T) {
-		f := fakeGoogleCloud(t)
-		t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://telemetry.googleapis.com:443")
-		t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://localhost:4317")
-		shutdown(t, setup(t, Options{}))
-		mt, tt, _ := f.targets()
-		if mt.endpoint != "https://telemetry.googleapis.com:443" || !mt.credentials {
-			t.Errorf("metrics target = %+v, want the Google URL with credentials", mt)
-		}
-		if tt.endpoint != "http://localhost:4317" || tt.credentials || !tt.insecure {
-			t.Errorf("trace target = %+v, want the plaintext collector without credentials", tt)
+	t.Run("Options.Endpoint chooses another Google API host", func(t *testing.T) {
+		for _, endpoint := range []string{
+			"telemetry.us-east1.rep.googleapis.com:443", // regional
+			"telemetry-myendpoint.p.googleapis.com:443", // Private Service Connect
+			"Telemetry.GoogleAPIs.com",                  // case doesn't matter, and the port is optional
+		} {
+			f := fakeGoogleCloud(t)
+			shutdown(t, setup(t, Options{Endpoint: " " + endpoint + " "}))
+			if me, te, _ := f.endpoints(); me != endpoint || te != endpoint {
+				t.Errorf("Options.Endpoint %q: endpoints %q / %q", endpoint, me, te)
+			}
 		}
 	})
-	t.Run("Options.Endpoint wins", func(t *testing.T) {
+	t.Run("OTEL_EXPORTER_OTLP_*ENDPOINT doesn't apply", func(t *testing.T) {
 		f := fakeGoogleCloud(t)
 		t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4317")
-		shutdown(t, setup(t, Options{Endpoint: "telemetry-psc.p.googleapis.com:443"}))
-		if mt, _, _ := f.targets(); mt.endpoint != "telemetry-psc.p.googleapis.com:443" || !mt.credentials {
-			t.Errorf("metrics target = %+v, want the Private Service Connect name with credentials", mt)
+		t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://localhost:4317")
+		shutdown(t, setup(t, Options{}))
+		if me, te, _ := f.endpoints(); me != TelemetryEndpoint || te != TelemetryEndpoint {
+			t.Errorf("endpoints %q / %q, want %s for both", me, te, TelemetryEndpoint)
+		}
+	})
+	t.Run("any other host is an error, which doesn't repeat it", func(t *testing.T) {
+		for _, endpoint := range []string{
+			"localhost:4317",
+			"collector.example.com:4317",
+			"telemetry.internal.example.com:443", // Private Service Connect behind a custom DNS name
+			"googleapis.com:443",
+			"evilgoogleapis.com:443",
+			"telemetry.googleapis.com.example.com:443",
+			"https://telemetry.googleapis.com:443", // no scheme
+			"http://telemetry.googleapis.com:443",
+			"telemetry.googleapis.com:443/v1", // no path
+			"user:secret@telemetry.googleapis.com:443",
+			"telemetry.googleapis.com:https",
+		} {
+			f := fakeGoogleCloud(t)
+			_, err := Setup(context.Background(), Options{Endpoint: endpoint})
+			if err == nil || !strings.Contains(err.Error(), "Options.Endpoint") || strings.Contains(err.Error(), "secret") {
+				t.Errorf("Options.Endpoint %q: got %v, want an error naming Options.Endpoint, without the value", endpoint, err)
+			}
+			if _, _, lookups := f.endpoints(); lookups != 0 {
+				t.Errorf("Options.Endpoint %q: %d credential lookups, want none", endpoint, lookups)
+			}
 		}
 	})
 }
@@ -627,7 +624,7 @@ func TestSetup_Tracing(t *testing.T) {
 	t.Run("a negative ratio turns tracing off", func(t *testing.T) {
 		fakeGoogleCloud(t)
 		created := false
-		newSpanExporter = func(context.Context, target, *google.Credentials) (sdktrace.SpanExporter, error) {
+		newSpanExporter = func(context.Context, string, *google.Credentials) (sdktrace.SpanExporter, error) {
 			created = true
 			return tracetest.NewInMemoryExporter(), nil
 		}
@@ -693,7 +690,7 @@ func TestSetup_ExportersFromEnv(t *testing.T) {
 	t.Run("OTEL_METRICS_EXPORTER=none turns metrics off", func(t *testing.T) {
 		f := fakeGoogleCloud(t)
 		t.Setenv("OTEL_METRICS_EXPORTER", "none")
-		newMetricExporter = func(context.Context, target, *google.Credentials) (sdkmetric.Exporter, error) {
+		newMetricExporter = func(context.Context, string, *google.Credentials) (sdkmetric.Exporter, error) {
 			t.Error("a metric exporter was created with OTEL_METRICS_EXPORTER=none")
 			return &captureExporter{}, nil
 		}
@@ -711,7 +708,7 @@ func TestSetup_ExportersFromEnv(t *testing.T) {
 	t.Run("OTEL_TRACES_EXPORTER=none turns tracing off", func(t *testing.T) {
 		f := fakeGoogleCloud(t)
 		t.Setenv("OTEL_TRACES_EXPORTER", " NONE ")
-		newSpanExporter = func(context.Context, target, *google.Credentials) (sdktrace.SpanExporter, error) {
+		newSpanExporter = func(context.Context, string, *google.Credentials) (sdktrace.SpanExporter, error) {
 			t.Error("a span exporter was created with OTEL_TRACES_EXPORTER=none")
 			return tracetest.NewInMemoryExporter(), nil
 		}
@@ -731,12 +728,12 @@ func TestSetup_ExportersFromEnv(t *testing.T) {
 		f := fakeGoogleCloud(t)
 		t.Setenv("OTEL_METRICS_EXPORTER", "none")
 		t.Setenv("OTEL_TRACES_EXPORTER", "none")
-		newMetricExporter = func(context.Context, target, *google.Credentials) (sdkmetric.Exporter, error) {
+		newMetricExporter = func(context.Context, string, *google.Credentials) (sdkmetric.Exporter, error) {
 			t.Error("a metric exporter was created")
 			return &captureExporter{}, nil
 		}
 		tel := setup(t, Options{})
-		if _, _, lookups := f.targets(); lookups != 0 {
+		if _, _, lookups := f.endpoints(); lookups != 0 {
 			t.Errorf("%d credential lookups, want none", lookups)
 		}
 		if id := tel.ServiceInstanceID(); id != "" {
@@ -830,8 +827,11 @@ func TestSetup_MetricInterval(t *testing.T) {
 	}
 	t.Run("OTEL_METRIC_EXPORT_INTERVAL applies when the interval is unset", func(t *testing.T) {
 		f := fakeGoogleCloud(t)
+		orig := minMetricInterval
+		minMetricInterval = 0 // so the test needn't wait 5 seconds
+		t.Cleanup(func() { minMetricInterval = orig })
 		t.Setenv("OTEL_METRIC_EXPORT_INTERVAL", "100") // milliseconds
-		tel := setup(t, Options{Endpoint: "http://localhost:4317"})
+		tel := setup(t, Options{})
 		recordOne(t, tel)
 		if !waitForExport(f, 3*time.Second) {
 			t.Error("no export within 3s with OTEL_METRIC_EXPORT_INTERVAL=100")
@@ -851,26 +851,21 @@ func TestSetup_MetricInterval(t *testing.T) {
 			t.Error("Shutdown didn't send the last metrics")
 		}
 	})
-	t.Run("below 5s is refused for Google Cloud only", func(t *testing.T) {
+	t.Run("below 5s is refused", func(t *testing.T) {
 		fakeGoogleCloud(t)
 		if _, err := Setup(context.Background(), Options{MetricInterval: time.Second}); err == nil || !strings.Contains(err.Error(), "shorter than 5s") {
 			t.Errorf("got %v, want the minimum interval error", err)
 		}
-		shutdown(t, setup(t, Options{MetricInterval: time.Second, Endpoint: "http://localhost:4317"}))
+		// Unless no metrics are sent.
+		shutdown(t, setup(t, Options{MetricInterval: time.Second, MeterProvider: metricnoop.NewMeterProvider()}))
 	})
-	t.Run("OTEL_METRIC_EXPORT_INTERVAL below 5s is refused for Google Cloud too", func(t *testing.T) {
+	t.Run("OTEL_METRIC_EXPORT_INTERVAL below 5s is refused too", func(t *testing.T) {
 		fakeGoogleCloud(t)
 		t.Setenv("OTEL_METRIC_EXPORT_INTERVAL", "1000")
 		if _, err := Setup(context.Background(), Options{}); err == nil || !strings.Contains(err.Error(), "1s is shorter than 5s") {
 			t.Errorf("got %v, want the minimum interval error", err)
 		}
 		shutdown(t, setup(t, Options{MetricInterval: time.Minute})) // Options wins
-	})
-	t.Run("the limit is Google's, so it holds without Google credentials too", func(t *testing.T) {
-		fakeGoogleCloud(t)
-		if _, err := Setup(context.Background(), Options{MetricInterval: time.Second, GoogleCredentials: CredentialsOff}); err == nil {
-			t.Error("a 1s interval to the Telemetry API was accepted")
-		}
 	})
 	t.Run("an invalid OTEL_METRIC_EXPORT_INTERVAL is ignored, as OpenTelemetry ignores it", func(t *testing.T) {
 		fakeGoogleCloud(t)
@@ -891,7 +886,7 @@ func TestSetup_MetricInterval(t *testing.T) {
 
 func TestSetup_Errors(t *testing.T) {
 	f := fakeGoogleCloud(t)
-	newSpanExporter = func(context.Context, target, *google.Credentials) (sdktrace.SpanExporter, error) {
+	newSpanExporter = func(context.Context, string, *google.Credentials) (sdktrace.SpanExporter, error) {
 		return nil, errors.New("dial failed")
 	}
 	if _, err := Setup(context.Background(), Options{}); err == nil || !strings.Contains(err.Error(), "trace exporter: dial failed") {
@@ -901,7 +896,7 @@ func TestSetup_Errors(t *testing.T) {
 		t.Error("the meter provider wasn't shut down after the trace exporter error")
 	}
 
-	newMetricExporter = func(context.Context, target, *google.Credentials) (sdkmetric.Exporter, error) {
+	newMetricExporter = func(context.Context, string, *google.Credentials) (sdkmetric.Exporter, error) {
 		return nil, errors.New("dial failed")
 	}
 	if _, err := Setup(context.Background(), Options{}); err == nil || !strings.Contains(err.Error(), "metric exporter: dial failed") {
@@ -915,18 +910,8 @@ func TestSetup_Errors(t *testing.T) {
 	if _, err := Setup(context.Background(), Options{TraceSampleRatio: 2}); err == nil {
 		t.Fatal("a sample ratio above 1 was accepted")
 	}
-	if _, err := Setup(context.Background(), Options{Endpoint: "ftp://example.com"}); err == nil {
-		t.Fatal("an ftp endpoint was accepted")
-	}
-	if _, err := Setup(context.Background(), Options{Endpoint: "http://localhost:4317", GoogleCredentials: CredentialsOn}); err == nil {
-		t.Fatal("Google credentials over plaintext were accepted")
-	}
-	if _, err := Setup(context.Background(), Options{Endpoint: "http://telemetry.googleapis.com:443"}); err == nil || !strings.Contains(err.Error(), "Google needs TLS") {
-		t.Fatalf("got %v, want the plaintext Google endpoint error", err)
-	}
-	t.Setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
-	if _, err := Setup(context.Background(), Options{}); err == nil || !strings.Contains(err.Error(), "OTEL_EXPORTER_OTLP_PROTOCOL") {
-		t.Fatalf("got %v, want the protocol error", err)
+	if _, err := Setup(context.Background(), Options{Endpoint: "localhost:4317"}); err == nil || !strings.Contains(err.Error(), "Options.Endpoint") {
+		t.Fatalf("got %v, want the endpoint error", err)
 	}
 }
 
@@ -971,11 +956,11 @@ func TestSetup_SetGlobal(t *testing.T) {
 
 func TestSetup_BringYourOwnProviders(t *testing.T) {
 	fakeGoogleCloud(t)
-	newMetricExporter = func(context.Context, target, *google.Credentials) (sdkmetric.Exporter, error) {
+	newMetricExporter = func(context.Context, string, *google.Credentials) (sdkmetric.Exporter, error) {
 		t.Error("a metric exporter was created for the application's own meter provider")
 		return &captureExporter{}, nil
 	}
-	newSpanExporter = func(context.Context, target, *google.Credentials) (sdktrace.SpanExporter, error) {
+	newSpanExporter = func(context.Context, string, *google.Credentials) (sdktrace.SpanExporter, error) {
 		t.Error("a span exporter was created for the application's own tracer provider")
 		return tracetest.NewInMemoryExporter(), nil
 	}
@@ -1003,12 +988,12 @@ func TestSetup_BringYourOwnProviders(t *testing.T) {
 func TestSetup_SDKDisabled(t *testing.T) {
 	f := fakeGoogleCloud(t)
 	t.Setenv("OTEL_SDK_DISABLED", "true")
-	newMetricExporter = func(context.Context, target, *google.Credentials) (sdkmetric.Exporter, error) {
+	newMetricExporter = func(context.Context, string, *google.Credentials) (sdkmetric.Exporter, error) {
 		t.Error("a metric exporter was created with OTEL_SDK_DISABLED=true")
 		return &captureExporter{}, nil
 	}
 	tel := setup(t, Options{})
-	if _, _, lookups := f.targets(); lookups != 0 {
+	if _, _, lookups := f.endpoints(); lookups != 0 {
 		t.Errorf("%d credential lookups, want none", lookups)
 	}
 	_, span := tel.TracerProvider().Tracer("test").Start(context.Background(), "GET")
@@ -1046,7 +1031,7 @@ func TestTelemetry_ShutdownTwice(t *testing.T) {
 	})
 	t.Run("the first call's error is every call's", func(t *testing.T) {
 		fakeGoogleCloud(t)
-		newMetricExporter = func(context.Context, target, *google.Credentials) (sdkmetric.Exporter, error) {
+		newMetricExporter = func(context.Context, string, *google.Credentials) (sdkmetric.Exporter, error) {
 			return failingShutdown{&captureExporter{}}, nil
 		}
 		tel := setup(t, Options{})
@@ -1143,7 +1128,7 @@ func (e *blockingExporter) Export(ctx context.Context, rm *metricdata.ResourceMe
 func TestTelemetry_FlushKeepsItsErrorDuringShutdown(t *testing.T) {
 	fakeGoogleCloud(t)
 	exp := &blockingExporter{captureExporter: &captureExporter{}, entered: make(chan struct{}), release: make(chan struct{})}
-	newMetricExporter = func(context.Context, target, *google.Credentials) (sdkmetric.Exporter, error) { return exp, nil }
+	newMetricExporter = func(context.Context, string, *google.Credentials) (sdkmetric.Exporter, error) { return exp, nil }
 	tel := setup(t, Options{MetricInterval: time.Hour, TraceSampleRatio: -1})
 	recordOne(t, tel)
 	ctx := context.Background()
@@ -1300,14 +1285,6 @@ func TestSetup_WarnsWithoutLocation(t *testing.T) {
 		shutdown(t, setup(t, Options{}))
 		if log.contains("no location") {
 			t.Error("warned although the region was detected")
-		}
-	})
-	t.Run("not sending to Google", func(t *testing.T) {
-		fakeGoogleCloud(t)
-		log := captureErrors(t)
-		shutdown(t, setup(t, Options{Endpoint: "http://localhost:4317"}))
-		if log.contains("no location") {
-			t.Error("warned although a collector receives the data")
 		}
 	})
 	t.Run("only traces go to Google", func(t *testing.T) {

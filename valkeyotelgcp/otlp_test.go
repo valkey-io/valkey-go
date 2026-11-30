@@ -20,8 +20,11 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	colmetricpb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
+	"golang.org/x/oauth2/google"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
@@ -30,41 +33,29 @@ import (
 // The exporter constructors as the package defines them, before tests replace them.
 var realMetricExporter, realSpanExporter = newMetricExporter, newSpanExporter
 
-// withRealExporters undoes fakeGoogleCloud's exporters, so the data really goes over OTLP/gRPC.
-// fakeGoogleCloud's cleanup restores them.
-func withRealExporters(t *testing.T) {
-	t.Helper()
-	newMetricExporter, newSpanExporter = realMetricExporter, realSpanExporter
-}
-
 // otlpRequest is what one OTLP export request carried.
 type otlpRequest struct {
 	service       string // "metrics" or "traces"
-	authority     string
 	authorization string
 	quotaProjects []string // every x-goog-user-project value, to catch duplicates
 	points        int      // metric data points
 	spans         int
 }
 
-// otlpServer is a local OTLP/gRPC receiver standing in for the Telemetry API or a collector.
+// otlpServer is a local OTLP/gRPC receiver over TLS, standing in for the Telemetry API.
 type otlpServer struct {
 	addr string
 
-	mu         sync.Mutex
-	requests   []otlpRequest
-	serverName []string // the TLS server name (SNI) of each connection
+	mu       sync.Mutex
+	requests []otlpRequest
 }
 
 func (s *otlpServer) record(ctx context.Context, r otlpRequest) {
 	md, _ := metadata.FromIncomingContext(ctx)
-	if v := md.Get(":authority"); len(v) > 0 {
-		r.authority = v[0]
-	}
 	if v := md.Get("authorization"); len(v) > 0 {
 		r.authorization = v[0]
 	}
-	r.quotaProjects = md.Get(quotaProjectHeader)
+	r.quotaProjects = md.Get("x-goog-user-project")
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.requests = append(s.requests, r)
@@ -81,12 +72,6 @@ func (s *otlpServer) received(service string) []otlpRequest {
 		}
 	}
 	return out
-}
-
-func (s *otlpServer) serverNames() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return slices.Clone(s.serverName)
 }
 
 type metricsReceiver struct {
@@ -125,39 +110,11 @@ func (r traceReceiver) Export(ctx context.Context, req *coltracepb.ExportTraceSe
 	return &coltracepb.ExportTraceServiceResponse{}, nil
 }
 
-// startOTLPServer starts a local OTLP receiver: plaintext with a nil cert, else TLS.
-func startOTLPServer(t *testing.T, cert *tls.Certificate) *otlpServer {
-	t.Helper()
-	s := &otlpServer{}
-	var opts []grpc.ServerOption
-	if cert != nil {
-		opts = append(opts, grpc.Creds(credentials.NewTLS(&tls.Config{
-			Certificates: []tls.Certificate{*cert},
-			MinVersion:   tls.VersionTLS12,
-			GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
-				s.mu.Lock()
-				defer s.mu.Unlock()
-				s.serverName = append(s.serverName, hello.ServerName)
-				return nil, nil
-			},
-		})))
-	}
-	srv := grpc.NewServer(opts...)
-	colmetricpb.RegisterMetricsServiceServer(srv, metricsReceiver{s: s})
-	coltracepb.RegisterTraceServiceServer(srv, traceReceiver{s: s})
-	lis, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.addr = lis.Addr().String()
-	go func() { _ = srv.Serve(lis) }()
-	t.Cleanup(srv.Stop)
-	return s
-}
-
-// googleCertificate returns a self-signed certificate for telemetry.googleapis.com, and makes
-// the exporters trust it, as Google's certificate is trusted in production.
-func googleCertificate(t *testing.T) *tls.Certificate {
+// sendToLocalServer starts a local OTLP server over TLS and points the real exporters at it:
+// the URL, TLS and token of newMetricExporter and newSpanExporter, but the local address in
+// place of the Google endpoint that Setup chose. OTEL_EXPORTER_OTLP_CERTIFICATE makes them
+// trust the server's self-signed certificate, as Google's is trusted in production.
+func sendToLocalServer(t *testing.T) *otlpServer {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -165,8 +122,8 @@ func googleCertificate(t *testing.T) *tls.Certificate {
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: telemetryHost},
-		DNSNames:              []string{telemetryHost},
+		Subject:               pkix.Name{CommonName: "localhost"},
+		IPAddresses:           []net.IP{net.IPv4(127, 0, 0, 1)},
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().Add(time.Hour),
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
@@ -178,25 +135,40 @@ func googleCertificate(t *testing.T) *tls.Certificate {
 	if err != nil {
 		t.Fatal(err)
 	}
-	leaf, err := x509.ParseCertificate(der)
+	pemFile := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(pemFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", pemFile)
+
+	s := &otlpServer{}
+	srv := grpc.NewServer(grpc.Creds(credentials.NewTLS(&tls.Config{
+		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
+		MinVersion:   tls.VersionTLS12,
+	})))
+	colmetricpb.RegisterMetricsServiceServer(srv, metricsReceiver{s: s})
+	coltracepb.RegisterTraceServiceServer(srv, traceReceiver{s: s})
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool := x509.NewCertPool()
-	pool.AddCert(leaf)
-	orig := rootCAs
-	rootCAs = pool
-	t.Cleanup(func() { rootCAs = orig })
-	return &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
+	s.addr = lis.Addr().String()
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+
+	newMetricExporter = func(ctx context.Context, _ string, creds *google.Credentials) (sdkmetric.Exporter, error) {
+		return realMetricExporter(ctx, s.addr, creds)
+	}
+	newSpanExporter = func(ctx context.Context, _ string, creds *google.Credentials) (sdktrace.SpanExporter, error) {
+		return realSpanExporter(ctx, s.addr, creds)
+	}
+	return s
 }
 
-// sendOne records a metric and a sampled span, then shuts tel down, which sends both. A broken
-// connection fails within the timeout instead of retrying for a minute.
-func sendOne(t *testing.T, tel *Telemetry) {
+// shutdownWithin shuts tel down within 10 seconds, which sends what it recorded. A broken
+// connection fails within that time instead of retrying for a minute.
+func shutdownWithin(t *testing.T, tel *Telemetry) {
 	t.Helper()
-	recordOne(t, tel)
-	_, span := tel.TracerProvider().Tracer("test").Start(context.Background(), "GET")
-	span.End()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := tel.Shutdown(ctx); err != nil {
@@ -204,140 +176,46 @@ func sendOne(t *testing.T, tel *Telemetry) {
 	}
 }
 
-// TestOTLP_PrivateServiceConnectCustomName sends through the real exporters to a local TLS
-// server that stands in for Private Service Connect behind a custom DNS name: Google needs
-// telemetry.googleapis.com as the TLS server name and :authority, and the credentials.
-func TestOTLP_PrivateServiceConnectCustomName(t *testing.T) {
-	check := func(t *testing.T, srv *otlpServer, wantQuota []string) {
-		t.Helper()
-		for _, service := range []string{"metrics", "traces"} {
-			reqs := srv.received(service)
-			if len(reqs) == 0 {
-				t.Errorf("no %s request arrived", service)
-				continue
-			}
-			for _, r := range reqs {
-				if r.authority != telemetryHost || r.authorization != "Bearer test-token" || !slices.Equal(r.quotaProjects, wantQuota) {
-					t.Errorf("%s request: :authority %q, authorization %q, quota project %q; want %q, the token and %q",
-						service, r.authority, r.authorization, r.quotaProjects, telemetryHost, wantQuota)
-				}
-			}
-		}
-		for _, name := range srv.serverNames() {
-			if name != telemetryHost {
-				t.Errorf("TLS server name %q, want %q", name, telemetryHost)
-			}
-		}
-	}
-
-	t.Run("credentials, server name and quota project", func(t *testing.T) {
-		fakeGoogleCloud(t)
-		withRealExporters(t)
-		withRegion(t)
-		srv := startOTLPServer(t, googleCertificate(t))
-		t.Setenv(quotaProjectEnv, "quota-project")
-		sendOne(t, setup(t, Options{Endpoint: srv.addr, GoogleCredentials: CredentialsOn, TraceSampleRatio: 1}))
-		check(t, srv, []string{"quota-project"})
-	})
-	t.Run("the quota project of OTEL_EXPORTER_OTLP_HEADERS isn't sent twice", func(t *testing.T) {
-		fakeGoogleCloud(t)
-		withRealExporters(t)
-		withRegion(t)
-		srv := startOTLPServer(t, googleCertificate(t))
-		t.Setenv(quotaProjectEnv, "quota-project")
-		t.Setenv("OTEL_EXPORTER_OTLP_HEADERS", "x-goog-user-project=from-headers")
-		sendOne(t, setup(t, Options{Endpoint: srv.addr, GoogleCredentials: CredentialsOn, TraceSampleRatio: 1}))
-		check(t, srv, []string{"from-headers"})
-	})
-}
-
-// TestOTLP_HostPortMeansTLS checks that a host:port endpoint uses TLS, as documented, even
-// when the OTEL_EXPORTER_OTLP_ENDPOINT it replaces is an http:// URL: the exporters read that
-// variable too, and would otherwise send in plaintext, for example to Google.
-func TestOTLP_HostPortMeansTLS(t *testing.T) {
-	send := func(t *testing.T, srv *otlpServer) {
-		t.Helper()
-		tel := setup(t, Options{Endpoint: srv.addr, TraceSampleRatio: -1})
-		recordOne(t, tel)
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		_ = tel.Shutdown(ctx) // fails when the connection does
-	}
-	t.Run("TLS, so a plaintext server gets nothing", func(t *testing.T) {
-		fakeGoogleCloud(t)
-		withRealExporters(t)
-		captureErrors(t) // the failed export
-		srv := startOTLPServer(t, nil)
-		t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4317")
-		send(t, srv)
-		if reqs := srv.received("metrics"); len(reqs) > 0 {
-			t.Errorf("%d plaintext requests arrived, want none", len(reqs))
-		}
-	})
-	t.Run("plaintext with OTEL_EXPORTER_OTLP_INSECURE", func(t *testing.T) {
-		fakeGoogleCloud(t)
-		withRealExporters(t)
-		srv := startOTLPServer(t, nil)
-		t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://127.0.0.1:4317")
-		t.Setenv("OTEL_EXPORTER_OTLP_INSECURE", "true")
-		send(t, srv)
-		if reqs := srv.received("metrics"); len(reqs) == 0 {
-			t.Error("no plaintext request arrived")
-		}
-	})
-}
-
-// TestOTLP_PlaintextURLWithCertificate checks that an http:// endpoint is plaintext, as
-// documented, also when OTEL_EXPORTER_OTLP_CERTIFICATE is set: the exporters would otherwise
-// use TLS with that certificate, whatever the URL says.
-func TestOTLP_PlaintextURLWithCertificate(t *testing.T) {
+// TestOTLP_TokenOverTLS sends through the real exporters: over TLS, with the credentials'
+// access token and the quota project of OTEL_EXPORTER_OTLP_HEADERS, once. The URL set in code
+// wins over the OTEL_EXPORTER_OTLP endpoint and insecure variables, global and per-signal, and
+// the protocol variables don't apply: Setup always sends OTLP over gRPC.
+func TestOTLP_TokenOverTLS(t *testing.T) {
 	fakeGoogleCloud(t)
-	withRealExporters(t)
-	srv := startOTLPServer(t, nil)
-	pemFile := filepath.Join(t.TempDir(), "ca.pem")
-	cert := googleCertificate(t)
-	if err := os.WriteFile(pemFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]}), 0o600); err != nil {
-		t.Fatal(err)
+	withRegion(t)
+	srv := sendToLocalServer(t)
+	t.Setenv("OTEL_EXPORTER_OTLP_HEADERS", "x-goog-user-project=quota-project")
+	for _, prefix := range []string{"OTEL_EXPORTER_OTLP_", "OTEL_EXPORTER_OTLP_METRICS_", "OTEL_EXPORTER_OTLP_TRACES_"} {
+		t.Setenv(prefix+"ENDPOINT", "http://127.0.0.1:1")
+		t.Setenv(prefix+"INSECURE", "true")
+		t.Setenv(prefix+"PROTOCOL", "http/protobuf")
 	}
-	t.Setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", pemFile)
-	sendOne(t, setup(t, Options{Endpoint: "http://" + srv.addr, TraceSampleRatio: 1}))
-	for _, service := range []string{"metrics", "traces"} {
-		if len(srv.received(service)) == 0 {
-			t.Errorf("no %s request arrived", service)
-		}
-	}
-}
-
-// TestOTLP_LocalCollector sends to a local plaintext collector, chosen with
-// OTEL_EXPORTER_OTLP_ENDPOINT: no Google credentials are needed or sent.
-func TestOTLP_LocalCollector(t *testing.T) {
-	f := fakeGoogleCloud(t)
-	withRealExporters(t)
-	srv := startOTLPServer(t, nil)
-	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://"+srv.addr)
-	sendOne(t, setup(t, Options{TraceSampleRatio: 1}))
+	tel := setup(t, Options{TraceSampleRatio: 1})
+	recordOne(t, tel)
+	_, span := tel.TracerProvider().Tracer("test").Start(context.Background(), "GET")
+	span.End()
+	shutdownWithin(t, tel)
 	for _, service := range []string{"metrics", "traces"} {
 		reqs := srv.received(service)
 		if len(reqs) == 0 {
 			t.Errorf("no %s request arrived", service)
 		}
 		for _, r := range reqs {
-			if r.authorization != "" || len(r.quotaProjects) > 0 {
-				t.Errorf("%s request carried Google credentials: %q, %q", service, r.authorization, r.quotaProjects)
+			if r.authorization != "Bearer test-token" || !slices.Equal(r.quotaProjects, []string{"quota-project"}) {
+				t.Errorf("%s request: authorization %q, quota project %q; want the token and quota-project once", service, r.authorization, r.quotaProjects)
 			}
 		}
 	}
-	if _, _, lookups := f.targets(); lookups != 0 {
-		t.Errorf("%d credential lookups, want none", lookups)
-	}
 }
 
-// TestOTLP_SplitsLargeExports checks the 200-point limit through the real metric exporter.
+// TestOTLP_SplitsLargeExports checks the Telemetry API's 200-point limit through the real
+// metric exporter: Setup's reader sends 250 points in requests of at most 200. It checks the
+// limit, not how OpenTelemetry divides the points.
 func TestOTLP_SplitsLargeExports(t *testing.T) {
 	fakeGoogleCloud(t)
-	withRealExporters(t)
-	srv := startOTLPServer(t, nil)
-	tel := setup(t, Options{Endpoint: "http://" + srv.addr, TraceSampleRatio: -1})
+	withRegion(t)
+	srv := sendToLocalServer(t)
+	tel := setup(t, Options{TraceSampleRatio: -1})
 	counter, err := tel.MeterProvider().Meter("test").Int64Counter("test_series")
 	if err != nil {
 		t.Fatal(err)
@@ -345,16 +223,15 @@ func TestOTLP_SplitsLargeExports(t *testing.T) {
 	for i := range 250 { // 250 time series, so 250 points
 		counter.Add(context.Background(), 1, metric.WithAttributes(attribute.Int("n", i)))
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := tel.Shutdown(ctx); err != nil {
-		t.Fatal(err)
-	}
-	var points []int
+	shutdownWithin(t, tel)
+	total := 0
 	for _, r := range srv.received("metrics") {
-		points = append(points, r.points)
+		if r.points > 200 {
+			t.Errorf("a request carried %d points, want at most 200", r.points)
+		}
+		total += r.points
 	}
-	if !slices.Equal(points, []int{maxDataPointsPerRequest, 50}) {
-		t.Errorf("points per request = %v, want [200 50]", points)
+	if total != 250 {
+		t.Errorf("%d points arrived, want 250", total)
 	}
 }
