@@ -14,6 +14,9 @@
 //   - WithDefaultIAM authenticates with IAM access tokens from Application Default
 //     Credentials, which are replaced on live connections before they expire.
 //   - WithIAMOptions does the same with your own token source, username or refresh settings.
+//   - WithTokenAuth authenticates with Token Auth, using a token from Secret Manager, a fixed
+//     value or your own source. Secret Manager and your own source are re-read regularly, so
+//     a rotated token reaches live connections.
 //
 // Two more Options are about replica reads:
 //   - WithZoneAwareReads sends the reads of a cluster to replicas in the caller's zone
