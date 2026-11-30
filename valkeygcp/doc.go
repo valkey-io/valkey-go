@@ -13,9 +13,7 @@
 // adds the credentials its Options ask for:
 //   - WithDefaultIAM authenticates with IAM access tokens from Application Default
 //     Credentials, which are replaced on live connections before they expire.
-//   - WithIAMOptions does the same with another identity (a key file, a Workload Identity
-//     Federation file, an impersonated service account or your own token source), the
-//     principal's email as the username, or other refresh settings.
+//   - WithIAMOptions does the same with your own token source, username or refresh settings.
 //   - WithTokenAuth authenticates with Token Auth, using a token from Secret Manager, a fixed
 //     value or your own source. Secret Manager and your own source are re-read regularly, so
 //     a rotated token reaches live connections.

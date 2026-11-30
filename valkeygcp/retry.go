@@ -8,18 +8,20 @@ import (
 	"github.com/valkey-io/valkey-go"
 )
 
-// Backoff settings: retryBase and retryCap for the errors valkey-go retries, iamBackoffBase
-// and iamBackoffCap for Memorystore IAM backend errors, which Google says to retry with
-// exponential backoff. After maxRetryAttempts attempts, memorystoreRetryDelay stops retrying.
-// After maxIAMOtherAttempts handshakes answered with ERR_IAM_OTHER, connect stops retrying
-// when the username isn't known to be valid: Memorystore also sends that error for an
-// invalid username, which no retry fixes.
+// Backoff settings: full jitter over retryBase·2^attempt, capped at retryCap. After
+// maxRetryAttempts attempts, memorystoreRetryDelay stops retrying.
 const (
-	retryBase           = 50 * time.Millisecond
-	retryCap            = 2 * time.Second
+	retryBase        = 50 * time.Millisecond
+	retryCap         = 2 * time.Second
+	maxRetryAttempts = 20
+
+	// Memorystore IAM backend errors, which Google says to retry with exponential backoff:
+	// iamBackoff is full jitter over iamBackoffBase·2^attempt, capped at iamBackoffCap. After
+	// maxIAMOtherAttempts handshakes answered with ERR_IAM_OTHER, connect stops retrying for
+	// a username other than "default": Memorystore also sends that error for an invalid
+	// username, which no retry fixes.
 	iamBackoffBase      = 250 * time.Millisecond
 	iamBackoffCap       = 10 * time.Second
-	maxRetryAttempts    = 20
 	maxIAMOtherAttempts = 3
 )
 
@@ -28,8 +30,9 @@ const (
 // retrying, 0 retries now, positive waits.
 //
 // valkey-go calls it only for errors it retries: network errors, LOADING, and in cluster
-// mode TRYAGAIN and CLUSTERDOWN. An ERR_IAM_* reply to a connection's HELLO is not one of
-// them; connect and the dial gate back off those instead, with iamBackoff.
+// mode TRYAGAIN and CLUSTERDOWN. An error reply to a connection's HELLO, such as
+// Memorystore's ERR_IAM_*, is not one of them: valkey-go returns that error instead.
+// For ERR_IAM_* replies, connect and the dial gate back off themselves, with iamBackoff.
 func memorystoreRetryDelay(attempts int, _ valkey.Completed, _ error) time.Duration {
 	if attempts >= maxRetryAttempts {
 		return -1

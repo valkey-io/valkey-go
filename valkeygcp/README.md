@@ -8,15 +8,15 @@
 
 ## 1. Native Google Cloud IAM Authentication
 
-`valkeygcp` connects valkey-go to Memorystore for Valkey with IAM authentication instead of a password. `valkeygcp.NewClient` takes the same `valkey.ClientOption` as `valkey.NewClient`, as `valkeyotel.NewClient` does, fills in Memorystore-friendly defaults, and adds IAM credentials: `WithDefaultIAM()` uses Application Default Credentials (ADC), and `WithIAMOptions` lets you choose the identity (a key file, a federation file, an impersonated service account or your own token source), the username and the refresh settings. For instances with Token Auth, `WithTokenAuth` adds the auth token instead.
+`valkeygcp` connects valkey-go to Memorystore for Valkey with IAM authentication instead of a password. `valkeygcp.NewClient` takes the same `valkey.ClientOption` as `valkey.NewClient`, as `valkeyotel.NewClient` does, fills in Memorystore-friendly defaults, and adds IAM credentials: `WithDefaultIAM()` uses Application Default Credentials (ADC), and `WithIAMOptions` lets you choose the token source, username and refresh settings. For instances with Token Auth, `WithTokenAuth` adds the auth token instead.
 
 ### 1.1 Features
 
 * **The valkey-go way:** pass any `valkey.ClientOption`, with as many addresses as you need in `InitAddress` and `Standalone.ReplicaAddress`.
 * **IAM authentication:** OAuth2 access tokens from ADC (GKE Workload Identity, the metadata server, or a service account key in `GOOGLE_APPLICATION_CREDENTIALS`), or from your own `oauth2.TokenSource`.
-* **Other identities:** a service account key, or a Workload Identity Federation file that impersonates a service account (`CredentialsJSON`), or service account impersonation (`ImpersonateSA`, with `Delegates` and tokens lasting up to 12 hours), for workloads that don't run as the identity with access: cross-project access and key-based setups.
-* **The principal's email as the username:** `UsernamePrincipalEmail` sends the IAM principal's email instead of `"default"`; Memorystore accepts either. A username Memorystore would refuse fails at setup when the principal is known, and an ACL rule that blocks `CLIENT TRACKING` gets an error saying so.
+* **Service account impersonation:** `ImpersonateSA`, with optional `Delegates`, gets the tokens for another service account through ADC, for example one that can reach an instance in another project.
 * **IAM backend errors:** Memorystore answers `ERR_IAM_EXHAUSTED` when its IAM backend is over quota, and `ERR_IAM_OTHER` for an invalid username or a transient IAM backend error; Google recommends retrying them with exponential backoff, `ERR_IAM_OTHER` once the username is valid. `NewClient` retries those errors while connecting, with exponential backoff, and after such an error new connections wait before dialing.
+* **ACL policies:** when an ACL rule refuses the `CLIENT TRACKING` that valkey-go sends on new connections, `NewClient`'s error says so (see 1.8).
 * **Token Auth:** for instances with Token Auth, the auth token comes from Secret Manager (recommended), a fixed value or your own source. Secret Manager and your own source are re-read regularly, so a rotated token reaches live connections.
 * **Token rotation on live connections:** connections re-AUTH with a new token before the old one expires, spread out so they don't all re-AUTH at once.
 * **Refresh failure tolerance:** if a refresh fails, live connections keep the last valid token, and `OnCredentialError` reports the error.
@@ -96,13 +96,10 @@ client, err := valkeygcp.NewClient(ctx, valkey.ClientOption{
 | `IAMAuthOptions` field   | Default                                                                | Meaning                                                                                                  |
 | :------------------------- | :--------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------- |
 | `CustomTokenSource`      | ADC                                                                    | Where access tokens come from                                                                            |
-| `Username`               | `ClientOption.Username`, else picked by `UsernameStrategy` (`"default"`) | The AUTH username; Memorystore accepts only `"default"` or the principal's email                       |
-| `UsernameStrategy`       | `UsernameDefault`                                                    | `UsernamePrincipalEmail` sends the principal's email when `Username` is empty (see 1.7)              |
-| `CredentialsJSON`        | none (ADC)                                                             | A service account key, or a Workload Identity Federation file that impersonates a service account, used instead of ADC |
-| `ImpersonateSA`          | none                                                                   | A service account to impersonate: the tokens are issued for it                                           |
+| `Username`               | `ClientOption.Username`, else `"default"` (`DefaultIAMUsername`) | The AUTH username                                                                                        |
+| `Scopes`                 | `cloud-platform` (`DefaultCloudPlatformScope`)                     | OAuth2 scopes requested from ADC; not used with `CustomTokenSource`                                    |
+| `ImpersonateSA`          | none                                                                   | A service account for ADC to impersonate: the tokens are issued for it, with `Scopes`                    |
 | `Delegates`              | none                                                                   | Delegation chain for `ImpersonateSA`                                                                   |
-| `ImpersonateLifetime`    | 1h                                                                     | How long impersonated tokens last, up to 12h; must be longer than `RefreshBuffer`                      |
-| `Scopes`                 | `cloud-platform` (`DefaultCloudPlatformScope`)                     | OAuth2 scopes requested for the tokens; not used with `CustomTokenSource`                              |
 | `RefreshBuffer`          | 3m45s (`DefaultRefreshBuffer`)                                       | How long before expiry a token is replaced; live connections re-AUTH in the first half of that window    |
 | `FetchTimeout`           | 10s (`DefaultTokenFetchTimeout`)                                     | Cap on one token fetch; zero or negative means the default                                               |
 | `DisableProactiveReauth` | `false`                                                              | When true, live connections aren't re-AUTHed; every new connection still gets a fresh token              |
@@ -121,17 +118,21 @@ client, err := valkeygcp.NewClient(ctx, valkey.ClientOption{InitAddress: []strin
 )
 ```
 
-The identity that impersonates is ADC, or `CredentialsJSON` when you set it. It needs `roles/iam.serviceAccountTokenCreator` on the impersonated account, and the impersonated account needs `roles/memorystore.dbConnectionUser`. With `ImpersonateLifetime`, impersonated tokens last up to 12 hours (more than 1 hour needs the organization policy constraint `constraints/iam.allowServiceAccountCredentialLifetimeExtension`); they are renewed like any other token.
+ADC impersonates the account with [`impersonate.CredentialsTokenSource`](https://pkg.go.dev/google.golang.org/api/impersonate#CredentialsTokenSource), so it needs `roles/iam.serviceAccountTokenCreator` on the impersonated account, and the impersonated account needs `roles/memorystore.dbConnectionUser`. The tokens last an hour and are renewed like ADC's (see 1.5). A denied impersonation fails `NewClient`, at its first token request.
 
-Or use a key file, or a Workload Identity Federation file that impersonates a service account, instead of ADC:
+For other credentials, such as a service account key that isn't ADC's, pass their token source as `CustomTokenSource`, which takes precedence over `ImpersonateSA`. To impersonate with such credentials, pass an `impersonate.CredentialsTokenSource` built with `option.WithTokenSource` and their token source.
 
 ```go
-credentials, err := os.ReadFile("/secrets/valkey-client.json")
+key, err := os.ReadFile("/secrets/valkey-client.json")
+if err != nil {
+	log.Fatal(err)
+}
+creds, err := google.CredentialsFromJSONWithType(ctx, key, google.ServiceAccount, valkeygcp.DefaultCloudPlatformScope)
 if err != nil {
 	log.Fatal(err)
 }
 client, err := valkeygcp.NewClient(ctx, valkey.ClientOption{InitAddress: []string{"10.0.0.15:6379"}},
-	valkeygcp.WithIAMOptions(valkeygcp.IAMAuthOptions{CredentialsJSON: credentials}))
+	valkeygcp.WithIAMOptions(valkeygcp.IAMAuthOptions{CustomTokenSource: creds.TokenSource}))
 ```
 
 #### Connect with Token Auth
@@ -173,7 +174,7 @@ client, err := valkey.NewClient(valkey.ClientOption{
 })
 ```
 
-This skips the Memorystore defaults; `valkeygcp.ResolveClientOption` returns a `valkey.ClientOption` with the defaults, the credentials and the dial gate (see 1.6). A client built from it skips `NewClient`'s retries while connecting and its `CLIENT TRACKING` hint. `provider.Token(ctx)` returns the current access token, for example to check that ADC works.
+This skips the Memorystore defaults; `valkeygcp.ResolveClientOption` returns a `valkey.ClientOption` with the defaults, the credentials and, with an IAM option, the dial gate (see 1.6). A client built from it skips `NewClient`'s retries while connecting and its `CLIENT TRACKING` hint. `provider.Token(ctx)` returns the current access token, for example to check that ADC works.
 
 #### Use with Other valkey-go Modules
 
@@ -238,7 +239,7 @@ Each of these follows Google's [Valkey client best practices](https://docs.cloud
 
 * **When tokens are refreshed.** A token is replaced `RefreshBuffer` (3m45s) before it expires. Live connections re-AUTH with the new token at a random time in the first half of that window, so they don't all re-AUTH in the same second. `DisableProactiveReauth` turns this off; new connections still get a fresh token.
 * **Why 3m45s.** It is the margin Google's own auth library uses ([`defaultExpiryDelta` in `cloud.google.com/go/auth`](https://github.com/googleapis/google-cloud-go/blob/auth/v0.24.0/auth/auth.go#L47-L49)): the metadata server can keep handing out the old token until 4 minutes before it expires, so asking earlier could get the same token again. valkeygcp passes the same margin to Application Default Credentials (`EarlyTokenRefresh`), so their own token cache renews at the same point. The Go OAuth2 library applies it only to metadata-server credentials.
-* **Impersonated tokens** with `ImpersonateLifetime` are renewed the same way, `RefreshBuffer` before they expire.
+* **Impersonated tokens** (`ImpersonateSA`) last an hour and are renewed the same way, `RefreshBuffer` before they expire.
 * **Custom token sources.** valkeygcp asks for a new token once the current one has less than `RefreshBuffer` left. A `CustomTokenSource` that caches tokens must hand out a new one by then; otherwise live connections re-AUTH with the old token.
 * **When a refresh fails.** Live connections keep the last valid token, and the refresh is retried about every 30 seconds. `OnCredentialError` receives each error. If the last token expires before a refresh succeeds, live connections stay authenticated (their re-AUTH is skipped), but new connections fail with `NOAUTH` until a token can be fetched again. Those `NOAUTH` errors go to the commands that opened the connections, not to `OnCredentialError`. With `DisableProactiveReauth`, an expired token isn't handed out at all: new connections fail with the token fetch error itself (`valkeygcp: token acquisition failed: …`), not `NOAUTH`, and `OnCredentialError` isn't called. The same happens before the first fetch has succeeded.
 * **Token fetches are capped.** Each fetch waits at most `FetchTimeout` (10s); a fetch that times out counts as a failed one. While a timed-out fetch is still hanging, the next fetches fail at once instead of waiting another `FetchTimeout`, and a new fetch is tried after 3×`FetchTimeout`.
@@ -254,31 +255,14 @@ Each of these follows Google's [Valkey client best practices](https://docs.cloud
 
 ### 1.6 Contexts and Setup Failures
 
-* **`NewClient`'s `ctx` bounds setup only.** Setup has two steps, finding the credentials (with the principal-email lookup, or with Token Auth the first token read), then connecting with its retries. Each stops when `ctx` is cancelled or its deadline passes, and after 15 seconds at most: a later deadline doesn't extend either step. `ctx` is checked between connection attempts, so an attempt already under way isn't interrupted. It ends by valkey-go's own timeouts (`Dialer.Timeout`, 5s by default), and `NewClient` can still return a client shortly after `ctx` ends. Token refreshes never use `ctx`, because they run for the life of the client.
-* **IAM backend errors are retried while connecting.** `ERR_IAM_EXHAUSTED` and `ERR_IAM_OTHER` during the connection handshake are retried with exponential backoff (250ms doubling, up to 10s between attempts) within the connecting step; the final error keeps Memorystore's reply. Memorystore also answers an invalid username with `ERR_IAM_OTHER`, so when setup couldn't check an explicit username against the IAM principal, `NewClient` gives up after 3 attempts that got `ERR_IAM_OTHER`, with an error that says to check the username. The same goes for credentials set on the `ClientOption`, such as the ones `ResolveClientOption` returns, unless they send `"default"` or no username.
+* **`NewClient`'s `ctx` bounds setup only.** Setup has two steps: credential discovery (with Token Auth, the first token read), then connecting with its retries. Each step stops when `ctx` is cancelled or its deadline passes, and after 15 seconds at most: a later deadline doesn't extend either step. `ctx` is checked between connection attempts, so an attempt already under way isn't interrupted; it ends by valkey-go's own timeouts (`Dialer.Timeout`, 5s by default), and `NewClient` can still return a client shortly after `ctx` ends. Token refreshes never use `ctx`, because they run for the life of the client.
+* **IAM backend errors are retried while connecting.** `ERR_IAM_EXHAUSTED` and `ERR_IAM_OTHER` during the connection handshake are retried with exponential backoff (250ms doubling, up to 10s between attempts); the final error keeps Memorystore's reply. Memorystore also answers an invalid username with `ERR_IAM_OTHER`, so for a username other than `"default"` (or none), `NewClient` gives up after 3 attempts that got `ERR_IAM_OTHER`, with an error that says to check the username (see 1.8). The same goes for credentials set on the `ClientOption`, such as the ones `ResolveClientOption` returns.
 * **Re-dials wait after IAM errors.** After Memorystore rejects a new connection with `ERR_IAM_*`, the next connections wait with the same backoff before dialing, so re-dials don't add to the load that caused the error. Connections dialed together, which are rejected together, count as one step of the backoff. This dial gate comes with `WithIAMOptions` or `WithDefaultIAM`, and stays in the option `ResolveClientOption` returns; credentials you set on the `ClientOption` yourself don't get it. It wraps `ClientOption.DialCtxFn`, and only applies after the client has connected once.
-* **Setup needs working credentials.** valkey-go connects and authenticates while it builds the client, so missing ADC, an invalid key file or a denied impersonation fails `NewClient` immediately, with the underlying error. Without ADC, set `CredentialsJSON` or `CustomTokenSource`. With Token Auth, `NewClient` reads the token once before connecting, so a missing secret or permission fails it right away.
+* **Setup needs working credentials.** valkey-go connects and authenticates while it builds the client, so missing ADC fails `NewClient` immediately, with the underlying error. Without ADC, pass a token source in `IAMAuthOptions.CustomTokenSource`. With Token Auth, `NewClient` reads the token once before connecting, so a missing secret or permission fails it right away.
 * **`InitAddress` is required.** `NewClient` and `ResolveClientOption` return an error without it.
 * **Credentials on the `ClientOption`** (`Password` or `AuthCredentialsFn`) are used as is; passing them together with `WithIAMOptions`, `WithDefaultIAM` or `WithTokenAuth` is an error. With one of those options, `ClientOption.Username` is the username it sends unless `IAMAuthOptions.Username` or `TokenAuthOptions.Username` sets one; if both are set, they must match.
 
-### 1.7 IAM Username and ACL Policies
-
-The IAM username is `"default"` unless you set one. Memorystore accepts `"default"` or the IAM principal's email address, and `IAMAuthOptions.UsernameStrategy: valkeygcp.UsernamePrincipalEmail` sends the email. It is taken from, in order:
-
-1. the impersonated account (`ImpersonateSA`);
-2. the `client_email` of a service account key;
-3. the impersonation URL of a Workload Identity Federation file;
-4. the metadata server (Compute Engine, GKE Workload Identity, Cloud Run), when the credentials come from it.
-
-User credentials (`gcloud auth application-default login`) name no principal, so `UsernamePrincipalEmail` fails at setup with them: set `Username` to the user's email instead. Federation files that don't impersonate a service account name none either, and a username doesn't help there: Memorystore supports user accounts and service accounts, not federated identities ([About IAM authentication](https://docs.cloud.google.com/memorystore/docs/valkey/about-iam-auth)), so such a file must impersonate a service account, with `service_account_impersonation_url` in the file or with `ImpersonateSA`. In both cases the metadata server isn't asked, because Application Default Credentials use such a file before the metadata server, whose account isn't the one the tokens belong to.
-
-With a `CustomTokenSource`, valkeygcp can't tell whose tokens it returns: set `CredentialsJSON` too, to read the email from it, or set `Username`. On GKE, for a Kubernetes ServiceAccount linked to an IAM service account, the metadata server returns `NAME.svc.id.goog` instead of an email unless the Kubernetes ServiceAccount has the annotation `iam.gke.io/return-principal-id-as-email: "true"`.
-
-An explicit username, `IAMAuthOptions.Username` or `ClientOption.Username`, always wins. Memorystore accepts only `"default"` or the principal's email, so another value fails at setup when the principal is known. When it isn't known, `NewClient` stops retrying after 3 attempts that got `ERR_IAM_OTHER`, which Memorystore also sends for an invalid username.
-
-With an ACL policy, Memorystore matches its rules to the IAM principal that authenticates; Google recommends principal emails as the rules' usernames, and a principal without a rule gets the `default` user's permissions. A rule must also allow what valkey-go sends besides the application's commands: `client|tracking` on every new connection, unless `ClientOption.DisableCache` is set, and on cluster-mode instances `cluster|shards`, to read the topology. Without `client|tracking`, `NewClient` fails with an error that says so. Without `cluster|shards`, valkey-go falls back to a single-node client when `InitAddress` has one address, and keys on other shards then fail with `MOVED`.
-
-### 1.8 Required Roles
+### 1.7 Required Roles
 
 | Mechanism     | Role                                                                                  |
 | :------------ | :------------------------------------------------------------------------------------ |
@@ -286,7 +270,13 @@ With an ACL policy, Memorystore matches its rules to the IAM principal that auth
 | Impersonation | `roles/iam.serviceAccountTokenCreator` on the impersonated account                    |
 | Token Auth    | `roles/secretmanager.secretAccessor` on the token's secret, with `SecretVersion` only |
 
-Grant `roles/memorystore.dbConnectionUser` to the identity behind the access tokens: the ADC identity, the identity in `CredentialsJSON`, or the identity of `CustomTokenSource`. With `ImpersonateSA`, grant it to the impersonated account instead, and give the identity that impersonates (ADC, or `CredentialsJSON`) `roles/iam.serviceAccountTokenCreator` on that account. With `Delegates`, the identity that impersonates needs that role on the first service account in the chain, each one on the next, and the last one on the impersonated account. valkeygcp gets the impersonated tokens from the IAM Service Account Credentials API (`generateAccessToken`) over HTTPS, so the identity that impersonates needs the `cloud-platform` scope, which a Compute Engine VM must have as an access scope. With Token Auth the token itself is the credential, so connecting needs no Memorystore role; the Secret Manager role goes to the ADC identity.
+Grant `roles/memorystore.dbConnectionUser` to the identity behind the access tokens: the ADC identity, or the identity of `IAMAuthOptions.CustomTokenSource` when you set one. With `ImpersonateSA`, grant it to the impersonated account instead, and give the ADC identity `roles/iam.serviceAccountTokenCreator` on that account. With `Delegates`, the ADC identity needs that role on the first service account in the chain, each one on the next, and the last one on the impersonated account. The impersonated tokens come from the IAM Service Account Credentials API (`generateAccessToken`) over HTTPS, so the ADC identity needs the `cloud-platform` scope, which a Compute Engine VM must have as an access scope. With Token Auth the token itself is the credential, so connecting needs no Memorystore role; the Secret Manager role goes to the ADC identity.
+
+### 1.8 IAM Username and ACL Policies
+
+Memorystore accepts the IAM username `"default"` or the IAM principal's email address; with `ImpersonateSA`, the principal is the impersonated account. `"default"` works with any principal, so valkeygcp sends it unless you set `IAMAuthOptions.Username` or `ClientOption.Username`. Memorystore answers another username with `ERR_IAM_OTHER`, so `NewClient` gives up after 3 attempts that got it (see 1.6).
+
+With an ACL policy, Memorystore matches its rules to the IAM principal that authenticates; Google recommends principal emails as the rules' usernames, and a principal without a rule gets the `default` user's permissions. A rule must also allow what valkey-go sends besides the application's commands: `client|tracking` on every new connection, unless `ClientOption.DisableCache` is set, and on cluster-mode instances `cluster|shards`, to read the topology. Without `client|tracking`, `NewClient` fails with an error that says so. Without `cluster|shards`, valkey-go falls back to a single-node client when `InitAddress` has one address, and keys on other shards then fail with `MOVED`.
 
 ### 1.9 Testing
 
@@ -304,7 +294,7 @@ Programs for manual checks live in `examples/`, a separate Go module, so they ar
 | :------------------- | :------------------------------------------------------------------------- | :------------------------------------------------------------------------------- |
 | `test_adc`         | Fetches one IAM access token through ADC and prints its type and expiry    | ADC                                                                              |
 | `accelerated_test` | Simulates token rotation with tokens that expire after 10 seconds          | Nothing                                                                          |
-| `live_e2e`         | Sends SET/GET traffic to an instance until stopped, across token rotations | ADC, network access to the instance, `MEMORYSTORE_TEST_DISCOVERY_ENDPOINT` set; optionally `VALKEY_GCP_IMPERSONATE_SA` to connect through impersonation |
+| `live_e2e`         | Sends SET/GET traffic to an instance until stopped, across token rotations | ADC, network access to the instance, `MEMORYSTORE_TEST_DISCOVERY_ENDPOINT` set |
 | `token_e2e`        | The same with Token Auth, logging each token change and re-read error      | Network access to the instance, `MEMORYSTORE_TEST_DISCOVERY_ENDPOINT` and a token source set (see its package comment) |
 | `live_tls`         | Connects over TLS, optionally with IAM, PINGs every node and runs SET/GET   | Network access to an instance with in-transit encryption, and its server CA file |
 | `test_impersonation` | Fetches one token for the service account in `VALKEY_GCP_IMPERSONATE_SA` and prints its length and expiry | ADC with `roles/iam.serviceAccountTokenCreator` on that account                |

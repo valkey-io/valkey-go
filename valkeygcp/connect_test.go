@@ -162,11 +162,10 @@ func TestNewClient_OtherHandshakeErrorsNotRetried(t *testing.T) {
 }
 
 // Memorystore answers ERR_IAM_OTHER for a transient IAM backend error and for a username that
-// isn't valid, and Google recommends retrying it once the username is valid. With a username
-// known to be valid, "default" or an email setup checked against CredentialsJSON, NewClient
-// retries it until ctx ends, like ERR_IAM_EXHAUSTED. With an explicit username that setup
-// couldn't check against the principal, it gives up after maxIAMOtherAttempts handshakes, and
-// the error says what to check.
+// isn't valid, and Google recommends retrying it once the username is valid. With the
+// username "default", which Memorystore always accepts, NewClient retries it until ctx ends,
+// like ERR_IAM_EXHAUSTED. With another username, such as an email, it gives up after
+// maxIAMOtherAttempts handshakes, and the error says what to check.
 func TestNewClient_IAMOtherRetries(t *testing.T) {
 	srv := newScriptedValkey(t, func(conn int64, args []string) (string, bool) {
 		if strings.EqualFold(args[0], "HELLO") {
@@ -182,40 +181,29 @@ func TestNewClient_IAMOtherRetries(t *testing.T) {
 		t.Fatalf("default username: got %v, want ERR_IAM_OTHER retried until the deadline", err)
 	}
 
-	// CredentialsJSON names the principal, so setup checks the email and takes it as valid.
-	vouched := staticIAM()
-	vouched.Username = "someone@example.com"
-	vouched.CredentialsJSON = []byte(`{"type":"service_account","client_email":"someone@example.com"}`)
-	ctx, cancel = context.WithTimeout(context.Background(), 700*time.Millisecond)
-	defer cancel()
-	_, err = NewClient(ctx, initOption(srv.addr()), WithIAMOptions(vouched))
-	if err == nil || !strings.Contains(err.Error(), "ERR_IAM_OTHER") || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("checked username: got %v, want ERR_IAM_OTHER retried until the deadline", err)
-	}
-
 	before := srv.conns.Load()
-	unchecked := staticIAM()
-	unchecked.Username = "someone@example.com" // a custom token source names no principal
+	email := staticIAM()
+	email.Username = "someone@example.com"
 	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	start := time.Now()
-	_, err = NewClient(ctx, initOption(srv.addr()), WithIAMOptions(unchecked))
+	_, err = NewClient(ctx, initOption(srv.addr()), WithIAMOptions(email))
 	if err == nil || !strings.Contains(err.Error(), "ERR_IAM_OTHER") || !strings.Contains(err.Error(), "username isn't valid") ||
 		errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("unchecked username: got %v, want ERR_IAM_OTHER with the username hint before the deadline", err)
+		t.Fatalf("email username: got %v, want ERR_IAM_OTHER with the username hint before the deadline", err)
 	}
 	if n := srv.conns.Load() - before; n != maxIAMOtherAttempts {
-		t.Fatalf("unchecked username: %d connections, want %d", n, maxIAMOtherAttempts)
+		t.Fatalf("email username: %d connections, want %d", n, maxIAMOtherAttempts)
 	}
 	if elapsed := time.Since(start); elapsed > 3*time.Second {
-		t.Fatalf("unchecked username: took %v, want well under the 10s deadline", elapsed)
+		t.Fatalf("email username: took %v, want well under the 10s deadline", elapsed)
 	}
 }
 
-// Credentials set on the ClientOption, such as the ones ResolveClientOption returns, weren't
-// checked by this NewClient. It then looks at the username the handshakes send: "default", or
-// none, is always accepted, so ERR_IAM_OTHER is retried until ctx ends; another username may
-// be invalid, so NewClient stops after maxIAMOtherAttempts handshakes.
+// Credentials set on the ClientOption, such as the ones ResolveClientOption returns, follow
+// the same rule: NewClient looks at the username the handshakes send. "default", or none, is
+// always accepted, so ERR_IAM_OTHER is retried until ctx ends; another username may be
+// invalid, so NewClient stops after maxIAMOtherAttempts handshakes.
 func TestNewClient_IAMOtherRetries_CallerCredentials(t *testing.T) {
 	srv := newScriptedValkey(t, func(conn int64, args []string) (string, bool) {
 		if strings.EqualFold(args[0], "HELLO") {
@@ -240,8 +228,8 @@ func TestNewClient_IAMOtherRetries_CallerCredentials(t *testing.T) {
 		capped bool
 	}{
 		{"ResolveClientOption, default username", resolved(""), false},
-		{"ResolveClientOption, unchecked email", resolved("someone@example.com"), true},
-		{"Password, unchecked email", password, true},
+		{"ResolveClientOption, email", resolved("someone@example.com"), true},
+		{"Password, email", password, true},
 	} {
 		timeout := 700 * time.Millisecond // retried until it ends
 		if c.capped {

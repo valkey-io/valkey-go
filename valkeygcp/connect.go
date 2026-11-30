@@ -18,17 +18,13 @@ import (
 // which also stop after setupTimeout when ctx has no earlier deadline.
 //
 // Memorystore also answers an invalid username with ERR_IAM_OTHER, and Google recommends
-// retrying that error once the username is valid. usernameValid reports that setup knows it
-// is (see checkIAMUsername). Otherwise connectWithRetries looks at the username the
-// handshakes send: "default", or none, is always valid; after maxIAMOtherAttempts handshakes
-// answered with ERR_IAM_OTHER for another username, connectWithRetries gives up.
-func connectWithRetries(ctx context.Context, opt valkey.ClientOption, usernameValid bool, readYourWritesWindow time.Duration) (valkey.Client, error) {
+// retrying that error once the username is valid. connectWithRetries looks at the username
+// the handshakes send: "default", or none, is always valid; after maxIAMOtherAttempts
+// handshakes answered with ERR_IAM_OTHER for another username, connectWithRetries gives up.
+func connectWithRetries(ctx context.Context, opt valkey.ClientOption, readYourWritesWindow time.Duration) (valkey.Client, error) {
 	ctx, cancel := context.WithTimeout(ctx, setupTimeout)
 	defer cancel()
-	var sent func() string // the username the handshakes send, when setup doesn't know it is valid
-	if !usernameValid {
-		sent = authUsername(&opt)
-	}
+	sent := authUsername(&opt) // the username the handshakes send
 	var lastErr error
 	others := 0 // handshakes answered with ERR_IAM_OTHER
 	for attempt := 0; ; attempt++ {
@@ -45,7 +41,7 @@ func connectWithRetries(ctx context.Context, opt valkey.ClientOption, usernameVa
 		if !isIAMBackendError(err) {
 			return nil, explainHandshakeError(err)
 		}
-		if !usernameValid && isIAMOtherError(err) && !alwaysAccepted(sent()) {
+		if isIAMOtherError(err) && !alwaysAccepted(sent()) {
 			others++
 			if others >= maxIAMOtherAttempts {
 				return nil, fmt.Errorf("valkeygcp: %w (gave up after %d attempts: Memorystore also answers ERR_IAM_OTHER when the username isn't valid; use %q, no username, or the IAM principal's email)", err, attempt+1, DefaultIAMUsername)
