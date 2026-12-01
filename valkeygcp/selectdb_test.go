@@ -57,6 +57,7 @@ func newRefusingValkey(t *testing.T, refused, reply string) string {
 // valkey-go sends SELECT on every new connection when ClientOption.SelectDB isn't 0. When the
 // instance has no such database, NewClient says how an instance gets its databases, and keeps
 // the instance's reply: the cluster-mode reply before Valkey 9.0, or the out-of-range reply.
+// The hint wraps the reply, so errors.As reaches it as the instance's *valkey.ValkeyError.
 func TestNewClient_SelectDBHint(t *testing.T) {
 	const hint = "valkeygcp: the instance has no database 3 (ClientOption.SelectDB)"
 	for _, refusal := range []string{"SELECT is not allowed in cluster mode", "DB index is out of range"} {
@@ -69,6 +70,9 @@ func TestNewClient_SelectDBHint(t *testing.T) {
 		var verr *valkey.ValkeyError
 		if err == nil || !strings.Contains(err.Error(), hint) || !strings.HasSuffix(err.Error(), ": "+refusal) || !errors.As(err, &verr) {
 			t.Fatalf("%q: got %v, want the hint, then the instance's reply", refusal, err)
+		}
+		if verr.Error() != refusal {
+			t.Fatalf("%q: errors.As found %q, want the instance's reply", refusal, verr.Error())
 		}
 	}
 }

@@ -75,7 +75,8 @@ var errNoEndpoint = errors.New("valkeygcp: no endpoint: set ClientOption.InitAdd
 // to the primary.
 //
 // valkey-go selects ClientOption.SelectDB on every new connection. When the instance has no
-// such database, the error says how an instance gets its databases.
+// such database, the error says how an instance gets its databases, and wraps the instance's
+// reply: use errors.As, not valkey.IsValkeyErr, to get the *valkey.ValkeyError.
 func NewClient(ctx context.Context, option valkey.ClientOption, opts ...Option) (valkey.Client, error) {
 	opt, err := ResolveClientOption(ctx, option, opts...)
 	if err != nil {
