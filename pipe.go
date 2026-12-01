@@ -89,6 +89,7 @@ type pipe struct {
 	pinggap         time.Duration
 	maxFlushDelay   time.Duration
 	lftm            time.Duration // lifetime
+	idle            *idleCheck    // peeks at the socket of an idle nobg pipe, nil if it cannot
 	wrCounter       atomic.Uint64
 	version         int32
 	blcksig         int32
@@ -138,6 +139,8 @@ func _newPipe(ctx context.Context, connFn func(context.Context) (net.Conn, error
 		p.psubs = newSubs()
 		p.ssubs = newSubs()
 		p.close = make(chan struct{})
+	} else {
+		p.idle = newIdleCheck(conn)
 	}
 	if !nobg && !option.DisableCache {
 		cacheStoreFn := option.NewCacheStoreFn
@@ -184,7 +187,9 @@ func _newPipe(ctx context.Context, connFn func(context.Context) (net.Conn, error
 		init = append(init, []string{"INFO", "SERVER"})
 	}
 
-	if !option.DisableCache {
+	// A nobg pipe has no cache, so tracking would only send it invalidations,
+	// which arrive while it sits idle in the pool and make the idle check drop it.
+	if !nobg && !option.DisableCache {
 		if option.ClientTrackingOptions == nil {
 			init = append(init, []string{"CLIENT", "TRACKING", "ON", "OPTIN"})
 		} else {
@@ -2028,10 +2033,19 @@ func (p *pipe) stopLifetimeTimer() bool {
 // the server once its credentials expire. Only a nobg pipe, as used by the
 // stream pool, still pauses the refresh: DoStream owns its connection
 // synchronously and cannot share it with a concurrent AUTH.
+//
+// A nobg pipe has no background reader or ping, so nothing notices while it
+// is idle that the peer closed its connection. StopTimer also peeks at the
+// socket of such a pipe and returns false when the peer closed it or data is
+// waiting, so that the pool drops it before a command fails on it. The peek
+// runs only once both timers are stopped, when nothing else uses the socket.
 func (p *pipe) StopTimer() bool {
 	stopped := p.stopLifetimeTimer()
-	if p.authTimer != nil && p.queue == nil {
-		stopped = p.authTimer.Stop() && stopped
+	if p.queue == nil {
+		if p.authTimer != nil {
+			stopped = p.authTimer.Stop() && stopped
+		}
+		stopped = stopped && !p.idle.broken()
 	}
 	return stopped
 }

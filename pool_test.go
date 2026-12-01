@@ -1,9 +1,13 @@
 package valkey
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"net"
+	"path/filepath"
 	"runtime"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -655,4 +659,87 @@ func TestPoolWithCtxTimeout(t *testing.T) {
 
 		wg.Wait()
 	})
+}
+
+func TestPoolIdleConnCheck(t *testing.T) {
+	switch runtime.GOOS {
+	case "windows", "plan9", "js", "wasip1", "aix":
+		t.Skip("idle connections are not checked on this platform")
+	}
+	defer ShouldNotLeak(SetupLeakDetection())
+	dir, n := t.TempDir(), 0
+	setup := func(t *testing.T) (*pool, wire, net.Conn) {
+		n++
+		// A unix socket: the peer's write and close are visible when they return.
+		ln, err := net.Listen("unix", filepath.Join(dir, strconv.Itoa(n)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := newPool(1, dead, 0, 0, func(context.Context) wire {
+			c, err := net.Dial("unix", ln.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			return &pipe{conn: c, r: bufio.NewReader(c), idle: newIdleCheck(c)}
+		})
+		w := p.Acquire(context.Background())
+		s, err := ln.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close(); p.Close(); ln.Close() })
+		return p, w, s
+	}
+
+	t.Run("closed by peer", func(t *testing.T) {
+		p, w, s := setup(t)
+		p.Store(w)
+		s.Close()
+		if p.Acquire(context.Background()) == w {
+			t.Fatal("pool handed out an idle conn closed by the peer")
+		}
+	})
+
+	t.Run("unread data", func(t *testing.T) {
+		p, w, s := setup(t)
+		p.Store(w)
+		s.Write([]byte("+stale\r\n"))
+		if p.Acquire(context.Background()) == w {
+			t.Fatal("pool handed out an idle conn with an unread reply")
+		}
+	})
+
+	t.Run("healthy with expired deadline", func(t *testing.T) {
+		p, w, s := setup(t)
+		w.(*pipe).conn.SetDeadline(time.Now()) // left by the last command's ConnWriteTimeout
+		p.Store(w)
+		if p.Acquire(context.Background()) != w {
+			t.Fatal("pool dropped a healthy idle conn")
+		}
+		s.Write([]byte("x"))
+		w.(*pipe).conn.SetDeadline(time.Now().Add(time.Second))
+		if _, err := w.(*pipe).conn.Read(make([]byte, 1)); err != nil {
+			t.Fatalf("reused conn is not usable: %v", err)
+		}
+	})
+}
+
+func BenchmarkIdleCheck(b *testing.B) {
+	ln, err := net.Listen("unix", filepath.Join(b.TempDir(), "s"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer ln.Close()
+	c, err := net.Dial("unix", ln.Addr().String())
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer c.Close()
+	check := newIdleCheck(c)
+	b.ReportAllocs()
+	for b.Loop() {
+		if check.broken() {
+			b.Fatal("healthy conn reported broken")
+		}
+	}
 }
