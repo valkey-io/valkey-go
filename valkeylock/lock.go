@@ -230,8 +230,8 @@ func (m *locker) onInvalidations(messages []valkey.ValkeyMessage) {
 	}
 	for _, msg := range messages {
 		k, _ := msg.ToString()
-		if rest, ok := strings.CutPrefix(k, m.prefix+":"); ok {
-			if idxStr, name, ok := strings.Cut(rest, ":"); ok {
+		if len(k) > len(m.prefix) && k[len(m.prefix)] == ':' && strings.HasPrefix(k, m.prefix) {
+			if idxStr, name, ok := strings.Cut(k[len(m.prefix)+1:], ":"); ok {
 				n, err := strconv.Atoi(idxStr)
 				if err != nil || n < 0 {
 					continue
