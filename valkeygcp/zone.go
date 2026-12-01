@@ -13,8 +13,7 @@ import (
 	"github.com/valkey-io/valkey-go"
 )
 
-// metadataTimeout caps the zone lookup on the metadata server, retries included, when ctx has no earlier deadline:
-// the GKE metadata server can take a few seconds to answer on a new Pod.
+// metadataTimeout caps the zone lookup on the metadata server when ctx has no earlier deadline.
 const metadataTimeout = 5 * time.Second
 
 // WithZoneAwareReads makes NewClient and ResolveClientOption send the read-only commands of a Cluster Mode Enabled
@@ -58,8 +57,9 @@ func withZoneAwareReads(ctx context.Context, opt valkey.ClientOption) (valkey.Cl
 
 // DetectCurrentGCPZone returns the GCP zone the caller runs in, such as "us-central1-a".
 // It uses the GCP_ZONE or CLOUD_ZONE environment variable if set, and otherwise asks the
-// Compute Engine metadata server with cloud.google.com/go/compute/metadata, which retries
-// transient failures with backoff, for up to 5s, or until ctx ends if sooner.
+// Compute Engine metadata server with cloud.google.com/go/compute/metadata. That library retries
+// some transient failures, such as 5xx and 429 responses and, on Linux, refused or reset connections,
+// at most 5 times with backoff. The lookup stops after 5s, or when ctx ends if sooner.
 // A full zone resource path, such as "projects/123456789/zones/us-central1-a", is reduced to the zone name.
 // It returns an error if the zone can't be determined, such as outside GCP without GCP_ZONE.
 func DetectCurrentGCPZone(ctx context.Context) (string, error) {
