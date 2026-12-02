@@ -2219,6 +2219,176 @@ func TestListSetHashStringCommands(t *testing.T) {
 			_, err := rdb.SetIFEQGet(ctx, "k", "v", "old", time.Second).Result()
 			return err
 		},
+		func() error {
+			cm.ExpectSetArgs("k", "v", valkeycompat.SetArgs{Mode: "IFNE", MatchValue: "old", Get: true}).SetVal("old")
+			return rdb.SetArgs(ctx, "k", "v", valkeycompat.SetArgs{Mode: "IFNE", MatchValue: "old", Get: true}).Err()
+		},
+		func() error {
+			var panicked bool
+			func() {
+				defer func() {
+					if recover() != nil {
+						panicked = true
+					}
+				}()
+				cm.ExpectSetArgs("k", "v", valkeycompat.SetArgs{Mode: "IFNE", MatchValue: nil, Get: true})
+			}()
+			if !panicked {
+				return errors.New("expected ExpectSetArgs to panic on nil MatchValue for IFNE")
+			}
+			return nil
+		},
+		func() error {
+			cm.ExpectSetIFNE("k", "v", "old", 0).SetVal("OK")
+			return rdb.SetIFNE(ctx, "k", "v", "old", 0).Err()
+		},
+		func() error {
+			cm.ExpectSetIFNE("k", "v", "old", valkeycompat.KeepTTL).SetVal("OK")
+			return rdb.SetIFNE(ctx, "k", "v", "old", valkeycompat.KeepTTL).Err()
+		},
+		func() error {
+			cm.ExpectSetIFNE("k", "v", "old", 500*time.Millisecond).SetVal("OK")
+			return rdb.SetIFNE(ctx, "k", "v", "old", 500*time.Millisecond).Err()
+		},
+		func() error {
+			cm.ExpectSetIFNE("k", "v", "old", time.Second).SetVal("OK")
+			return rdb.SetIFNE(ctx, "k", "v", "old", time.Second).Err()
+		},
+		func() error {
+			cm.ExpectSetIFNEGet("k", "v", "old", 0).SetVal("old")
+			_, err := rdb.SetIFNEGet(ctx, "k", "v", "old", 0).Result()
+			return err
+		},
+		func() error {
+			cm.ExpectSetIFNEGet("k", "v", "old", valkeycompat.KeepTTL).SetVal("old")
+			_, err := rdb.SetIFNEGet(ctx, "k", "v", "old", valkeycompat.KeepTTL).Result()
+			return err
+		},
+		func() error {
+			cm.ExpectSetIFNEGet("k", "v", "old", 500*time.Millisecond).SetVal("old")
+			_, err := rdb.SetIFNEGet(ctx, "k", "v", "old", 500*time.Millisecond).Result()
+			return err
+		},
+		func() error {
+			cm.ExpectSetIFNEGet("k", "v", "old", time.Second).SetVal("old")
+			_, err := rdb.SetIFNEGet(ctx, "k", "v", "old", time.Second).Result()
+			return err
+		},
+		func() error {
+			cm.ExpectDelExArgs("k", valkeycompat.DelExArgs{}).SetVal(1)
+			_, err := rdb.DelExArgs(ctx, "k", valkeycompat.DelExArgs{}).Result()
+			return err
+		},
+		func() error {
+			args := valkeycompat.DelExArgs{Mode: "ifeq", MatchValue: "v"}
+			cm.ExpectDelExArgs("k", args).SetVal(1)
+			_, err := rdb.DelExArgs(ctx, "k", args).Result()
+			return err
+		},
+		func() error {
+			args := valkeycompat.DelExArgs{Mode: "IFNE", MatchValue: ""}
+			cm.ExpectDelExArgs("k", args).SetVal(1)
+			_, err := rdb.DelExArgs(ctx, "k", args).Result()
+			return err
+		},
+		func() error {
+			for _, args := range []valkeycompat.DelExArgs{
+				{Mode: "IFEQ", MatchValue: nil},
+				{Mode: "IFNE", MatchValue: nil},
+				{Mode: "BOGUS", MatchValue: "v"},
+			} {
+				panicked := false
+				func() {
+					defer func() {
+						if recover() != nil {
+							panicked = true
+						}
+					}()
+					cm.ExpectDelExArgs("k", args)
+				}()
+				if !panicked {
+					return fmt.Errorf("expected panic for ExpectDelExArgs %+v", args)
+				}
+			}
+			return nil
+		},
+		func() error {
+			args := valkeycompat.DelExArgs{Mode: "IFDEQ", MatchDigest: 0x0123456789abcdef}
+			cm.ExpectDelExArgs("k", args).SetVal(1)
+			_, err := rdb.DelExArgs(ctx, "k", args).Result()
+			return err
+		},
+		func() error {
+			args := valkeycompat.DelExArgs{Mode: "IFDNE", MatchDigest: 0}
+			cm.ExpectDelExArgs("k", args).SetVal(1)
+			_, err := rdb.DelExArgs(ctx, "k", args).Result()
+			return err
+		},
+		func() error {
+			args := valkeycompat.IncrEXIntArgs{
+				By: 2, HasBy: true, LBound: 0, HasLBound: true, UBound: 10, HasUBound: true,
+				Saturate: true, Expiration: &valkeycompat.ExpirationOption{Mode: valkeycompat.EX, Value: 60}, ENX: true,
+			}
+			cm.ExpectIncrEXInt("k", args).SetVal(valkeycompat.IncrEXIntResult{Value: 10, AppliedIncrement: 2})
+			res, err := rdb.IncrEXInt(ctx, "k", args).Result()
+			if err != nil {
+				return err
+			}
+			if res != (valkeycompat.IncrEXIntResult{Value: 10, AppliedIncrement: 2}) {
+				return fmt.Errorf("unexpected IncrEXInt result: %+v", res)
+			}
+			return nil
+		},
+		func() error {
+			args := valkeycompat.IncrEXIntArgs{Expiration: &valkeycompat.ExpirationOption{Mode: "exat", Value: 4102444800}}
+			cm.ExpectIncrEXInt("k", args).SetVal(valkeycompat.IncrEXIntResult{Value: 1, AppliedIncrement: 1})
+			_, err := rdb.IncrEXInt(ctx, "k", args).Result()
+			return err
+		},
+		func() error {
+			args := valkeycompat.IncrEXIntArgs{Expiration: &valkeycompat.ExpirationOption{Mode: valkeycompat.PERSIST}}
+			cm.ExpectIncrEXInt("k", args).SetVal(valkeycompat.IncrEXIntResult{Value: 1, AppliedIncrement: 1})
+			_, err := rdb.IncrEXInt(ctx, "k", args).Result()
+			return err
+		},
+		func() error {
+			args := valkeycompat.IncrEXIntArgs{Expiration: &valkeycompat.ExpirationOption{}}
+			cm.ExpectIncrEXInt("k", args).SetVal(valkeycompat.IncrEXIntResult{Value: 1, AppliedIncrement: 1})
+			_, err := rdb.IncrEXInt(ctx, "k", args).Result()
+			return err
+		},
+		func() error {
+			panicked := false
+			func() {
+				defer func() {
+					if recover() != nil {
+						panicked = true
+					}
+				}()
+				cm.ExpectIncrEXInt("k", valkeycompat.IncrEXIntArgs{
+					Expiration: &valkeycompat.ExpirationOption{Mode: valkeycompat.KEEPTTL},
+				})
+			}()
+			if !panicked {
+				return errors.New("expected panic for ExpectIncrEXInt with KEEPTTL expiration mode")
+			}
+			return nil
+		},
+		func() error {
+			args := valkeycompat.IncrEXFloatArgs{
+				By: 1e-5, LBound: 0, HasLBound: true, UBound: 2, HasUBound: true,
+				Saturate: true, Expiration: &valkeycompat.ExpirationOption{Mode: valkeycompat.PX, Value: 500}, ENX: true,
+			}
+			cm.ExpectIncrEXFloat("k", args).SetVal(valkeycompat.IncrEXFloatResult{Value: 1.5, AppliedIncrement: 1e-5})
+			res, err := rdb.IncrEXFloat(ctx, "k", args).Result()
+			if err != nil {
+				return err
+			}
+			if res != (valkeycompat.IncrEXFloatResult{Value: 1.5, AppliedIncrement: 1e-5}) {
+				return fmt.Errorf("unexpected IncrEXFloat result: %+v", res)
+			}
+			return nil
+		},
 	}
 	runCases(t, cm, cases)
 }
@@ -2754,6 +2924,66 @@ func TestStreamsCommands(t *testing.T) {
 			return err
 		},
 		func() error {
+			cm.ExpectXDelEx("s", "KEEPREF", "1-0", "2-0", "9-0").SetVal([]any{int64(1), int64(2), int64(-1)})
+			got, err := rdb.XDelEx(ctx, "s", "KEEPREF", "1-0", "2-0", "9-0").Result()
+			if err != nil {
+				return err
+			}
+			if !reflect.DeepEqual(got, []any{int64(1), int64(2), int64(-1)}) {
+				return fmt.Errorf("unexpected XDelEx result: %#v", got)
+			}
+			return nil
+		},
+		func() error {
+			cm.ExpectXDelEx("s", "", "1-0").SetVal([]any{int64(1)})
+			got, err := rdb.XDelEx(ctx, "s", "", "1-0").Result()
+			if err != nil {
+				return err
+			}
+			if !reflect.DeepEqual(got, []any{int64(1)}) {
+				return fmt.Errorf("unexpected XDelEx result: %#v", got)
+			}
+			return nil
+		},
+		func() error {
+			cm.ExpectXAckDel("s", "g", "KEEPREF", "1-0", "9-0").SetVal([]any{int64(1), int64(-1)})
+			got, err := rdb.XAckDel(ctx, "s", "g", "KEEPREF", "1-0", "9-0").Result()
+			if err != nil {
+				return err
+			}
+			if !reflect.DeepEqual(got, []any{int64(1), int64(-1)}) {
+				return fmt.Errorf("unexpected XAckDel result: %#v", got)
+			}
+			return nil
+		},
+		func() error {
+			cm.ExpectXAckDel("s", "g", "", "1-0").SetVal([]any{int64(1)})
+			got, err := rdb.XAckDel(ctx, "s", "g", "", "1-0").Result()
+			if err != nil {
+				return err
+			}
+			if !reflect.DeepEqual(got, []any{int64(1)}) {
+				return fmt.Errorf("unexpected XAckDel result: %#v", got)
+			}
+			return nil
+		},
+		func() error {
+			readID := valkeycompat.XReadArgs{Streams: []string{"s", "s"}, ID: "+", Block: -1}
+			want := []valkeycompat.XStream{
+				{Stream: "s", Messages: []valkeycompat.XMessage{xMsg}},
+				{Stream: "s", Messages: []valkeycompat.XMessage{xMsg}},
+			}
+			cm.ExpectXRead(&readID).SetVal(want)
+			got, err := rdb.XRead(ctx, readID).Result()
+			if err != nil {
+				return err
+			}
+			if !reflect.DeepEqual(got, want) {
+				return fmt.Errorf("unexpected XRead result: got %+v, want %+v", got, want)
+			}
+			return nil
+		},
+		func() error {
 			cm.ExpectXGroupCreate("s", "g", "0").SetVal("OK")
 			return rdb.XGroupCreate(ctx, "s", "g", "0").Err()
 		},
@@ -3072,6 +3302,14 @@ func TestNewExpectedSetErr(t *testing.T) {
 		func() error {
 			cm.ExpectXAutoClaimWithDeleted(&xAutoClaimArgs).SetErr(errAny)
 			return wantAnyErr(rdb.XAutoClaimWithDeleted(ctx, xAutoClaimArgs).Err())
+		},
+		func() error {
+			cm.ExpectIncrEXInt("k", valkeycompat.IncrEXIntArgs{}).SetErr(errAny)
+			return wantAnyErr(rdb.IncrEXInt(ctx, "k", valkeycompat.IncrEXIntArgs{}).Err())
+		},
+		func() error {
+			cm.ExpectIncrEXFloat("k", valkeycompat.IncrEXFloatArgs{By: 1}).SetErr(errAny)
+			return wantAnyErr(rdb.IncrEXFloat(ctx, "k", valkeycompat.IncrEXFloatArgs{By: 1}).Err())
 		},
 		func() error {
 			cm.ExpectXAutoClaimJustID(&xAutoClaimArgs).SetErr(errAny)

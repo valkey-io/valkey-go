@@ -464,6 +464,34 @@ func (e *ExpectedXStreamSlice) SetErr(err error) {
 	e.exp.setErr(err)
 }
 
+type ExpectedIncrEXInt struct{ exp *expectation }
+
+func (e *ExpectedIncrEXInt) SetVal(v valkeycompat.IncrEXIntResult) {
+	e.exp.resultSet = true
+	e.exp.result = mock.Result(mock.ValkeyArray(
+		mock.ValkeyInt64(v.Value),
+		mock.ValkeyInt64(v.AppliedIncrement),
+	))
+}
+
+func (e *ExpectedIncrEXInt) SetErr(err error) {
+	e.exp.setErr(err)
+}
+
+type ExpectedIncrEXFloat struct{ exp *expectation }
+
+func (e *ExpectedIncrEXFloat) SetVal(v valkeycompat.IncrEXFloatResult) {
+	e.exp.resultSet = true
+	e.exp.result = mock.Result(mock.ValkeyArray(
+		mock.ValkeyFloat64(v.Value),
+		mock.ValkeyFloat64(v.AppliedIncrement),
+	))
+}
+
+func (e *ExpectedIncrEXFloat) SetErr(err error) {
+	e.exp.setErr(err)
+}
+
 type ExpectedCmd struct{ exp *expectation }
 
 func (e *ExpectedCmd) SetVal(v any) {

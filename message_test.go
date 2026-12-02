@@ -2769,3 +2769,143 @@ func TestCacheMarshalAllocs(t *testing.T) {
 		t.Fatalf("CacheMarshal allocated %v times with a large enough buffer", n)
 	}
 }
+
+func TestAsXReadStreams(t *testing.T) {
+	entry1 := ValkeyMessage{typ: typeArray}
+	entry1.setValues([]ValkeyMessage{
+		strmsg(typeBlobString, "1-0"),
+		func() ValkeyMessage {
+			fv := ValkeyMessage{typ: typeArray}
+			fv.setValues([]ValkeyMessage{strmsg(typeBlobString, "k"), strmsg(typeBlobString, "v1")})
+			return fv
+		}(),
+	})
+	entry2 := ValkeyMessage{typ: typeArray}
+	entry2.setValues([]ValkeyMessage{
+		strmsg(typeBlobString, "2-0"),
+		func() ValkeyMessage {
+			fv := ValkeyMessage{typ: typeArray}
+			fv.setValues([]ValkeyMessage{strmsg(typeBlobString, "k"), strmsg(typeBlobString, "v2")})
+			return fv
+		}(),
+	})
+	list1 := ValkeyMessage{typ: typeArray}
+	list1.setValues([]ValkeyMessage{entry1})
+	list2 := ValkeyMessage{typ: typeArray}
+	list2.setValues([]ValkeyMessage{entry2})
+
+	want := []XReadStream{
+		{Stream: "s", Messages: []XRangeEntry{{ID: "1-0", FieldValues: map[string]string{"k": "v1"}}}},
+		{Stream: "s", Messages: []XRangeEntry{{ID: "2-0", FieldValues: map[string]string{"k": "v2"}}}},
+	}
+
+	t.Run("RESP3 map preserves duplicate streams and order", func(t *testing.T) {
+		m := ValkeyMessage{typ: typeMap}
+		m.setValues([]ValkeyMessage{strmsg(typeBlobString, "s"), list1, strmsg(typeBlobString, "s"), list2})
+		got, err := (ValkeyResult{val: m}).AsXReadStreams()
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("got %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("RESP2 array preserves duplicate streams and order", func(t *testing.T) {
+		p1 := ValkeyMessage{typ: typeArray}
+		p1.setValues([]ValkeyMessage{strmsg(typeBlobString, "s"), list1})
+		p2 := ValkeyMessage{typ: typeArray}
+		p2.setValues([]ValkeyMessage{strmsg(typeBlobString, "s"), list2})
+		m := ValkeyMessage{typ: typeArray}
+		m.setValues([]ValkeyMessage{p1, p2})
+		got, err := (ValkeyResult{val: m}).AsXReadStreams()
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("got %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("empty map, empty array, and deleted entry", func(t *testing.T) {
+		emptyMap := ValkeyMessage{typ: typeMap}
+		got, err := (ValkeyResult{val: emptyMap}).AsXReadStreams()
+		if err != nil || len(got) != 0 {
+			t.Fatalf("empty map: got (%+v, %v), want empty slice", got, err)
+		}
+
+		emptyArr := ValkeyMessage{typ: typeArray}
+		got, err = (ValkeyResult{val: emptyArr}).AsXReadStreams()
+		if err != nil || len(got) != 0 {
+			t.Fatalf("empty array: got (%+v, %v), want empty slice", got, err)
+		}
+
+		deletedEntry := ValkeyMessage{typ: typeArray}
+		deletedEntry.setValues([]ValkeyMessage{strmsg(typeBlobString, "3-0"), {typ: typeNull}})
+		delList := ValkeyMessage{typ: typeArray}
+		delList.setValues([]ValkeyMessage{deletedEntry})
+		delMap := ValkeyMessage{typ: typeMap}
+		delMap.setValues([]ValkeyMessage{strmsg(typeBlobString, "s"), delList})
+		got, err = (ValkeyResult{val: delMap}).AsXReadStreams()
+		if err != nil {
+			t.Fatalf("deleted entry: unexpected err: %v", err)
+		}
+		wantDel := []XReadStream{{Stream: "s", Messages: []XRangeEntry{{ID: "3-0", FieldValues: nil}}}}
+		if !reflect.DeepEqual(got, wantDel) {
+			t.Fatalf("deleted entry: got %+v, want %+v", got, wantDel)
+		}
+	})
+
+	t.Run("errors", func(t *testing.T) {
+		if _, err := (ValkeyResult{err: errors.New("boom")}).AsXReadStreams(); err == nil {
+			t.Fatal("expected result error")
+		}
+		if _, err := (&ValkeyMessage{typ: typeNull}).AsXReadStreams(); !IsValkeyNil(err) {
+			t.Fatalf("expected Nil, got %v", err)
+		}
+		if _, err := (&ValkeyMessage{typ: typeSimpleString}).AsXReadStreams(); err == nil {
+			t.Fatal("expected parse error for non-map/array")
+		}
+		odd := ValkeyMessage{typ: typeMap}
+		odd.setValues([]ValkeyMessage{strmsg(typeBlobString, "s")})
+		if _, err := odd.AsXReadStreams(); err == nil {
+			t.Fatal("expected error for odd map elements")
+		}
+		badItem := ValkeyMessage{typ: typeArray}
+		badItem.setValues([]ValkeyMessage{strmsg(typeBlobString, "s")})
+		outer := ValkeyMessage{typ: typeArray}
+		outer.setValues([]ValkeyMessage{badItem})
+		if _, err := outer.AsXReadStreams(); err == nil {
+			t.Fatal("expected error for malformed RESP2 item")
+		}
+		badMapKey := ValkeyMessage{typ: typeMap}
+		badMapKey.setValues([]ValkeyMessage{{typ: typeInteger, intlen: 1}, list1})
+		if _, err := badMapKey.AsXReadStreams(); err == nil {
+			t.Fatal("expected error for non-string RESP3 stream key")
+		}
+		badMapRange := ValkeyMessage{typ: typeMap}
+		badMapRange.setValues([]ValkeyMessage{strmsg(typeBlobString, "s"), strmsg(typeSimpleString, "bad")})
+		if _, err := badMapRange.AsXReadStreams(); err == nil {
+			t.Fatal("expected error for malformed RESP3 stream entries")
+		}
+		nonArrayElem := ValkeyMessage{typ: typeArray}
+		nonArrayElem.setValues([]ValkeyMessage{strmsg(typeBlobString, "not-an-array")})
+		if _, err := nonArrayElem.AsXReadStreams(); err == nil {
+			t.Fatal("expected error for non-array RESP2 item")
+		}
+		badArrKeyPair := ValkeyMessage{typ: typeArray}
+		badArrKeyPair.setValues([]ValkeyMessage{{typ: typeInteger, intlen: 1}, list1})
+		badArrKeyOuter := ValkeyMessage{typ: typeArray}
+		badArrKeyOuter.setValues([]ValkeyMessage{badArrKeyPair})
+		if _, err := badArrKeyOuter.AsXReadStreams(); err == nil {
+			t.Fatal("expected error for non-string RESP2 stream key")
+		}
+		badArrPair := ValkeyMessage{typ: typeArray}
+		badArrPair.setValues([]ValkeyMessage{strmsg(typeBlobString, "s"), strmsg(typeSimpleString, "bad")})
+		badArrOuter := ValkeyMessage{typ: typeArray}
+		badArrOuter.setValues([]ValkeyMessage{badArrPair})
+		if _, err := badArrOuter.AsXReadStreams(); err == nil {
+			t.Fatal("expected error for malformed RESP2 stream entries")
+		}
+	})
+}
