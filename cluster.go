@@ -160,7 +160,7 @@ func (c *clusterClient) lazyRefresh() {
 }
 
 func (c *clusterClient) refreshOnNoSlot(ctx context.Context) error {
-	if c.sc.recentlySucceeded(c.clusterRefreshMaxDelay()) {
+	if c.opt.ClusterOption.LazyRefreshOnNoSlot &&  c.sc.recentlySucceeded(c.clusterRefreshMaxDelay()) {
 		c.lazyRefresh()
 		return nil
 	}
