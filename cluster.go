@@ -159,6 +159,14 @@ func (c *clusterClient) lazyRefresh() {
 	c.sc.DelayDo(c.clusterRefreshStartDelay(), c._refresh)
 }
 
+func (c *clusterClient) refreshOnNoSlot(ctx context.Context) error {
+	if c.sc.recentlySucceeded(c.clusterRefreshMaxDelay()) {
+		c.lazyRefresh()
+		return nil
+	}
+	return c.refresh(ctx)
+}
+
 func (c *clusterClient) clusterRefreshStartDelay() time.Duration {
 	maxDelay := c.clusterRefreshMaxDelay()
 	return time.Duration(util.FastRand(int(maxDelay)))
@@ -601,7 +609,7 @@ func (c *clusterClient) _pick(slot uint16, toReplica bool) (p conn) {
 
 func (c *clusterClient) pick(ctx context.Context, slot uint16, toReplica bool) (p conn, err error) {
 	if p = c._pick(slot, toReplica); p == nil {
-		if err := c.refresh(ctx); err != nil {
+		if err := c.refreshOnNoSlot(ctx); err != nil {
 			return nil, err
 		}
 		if p = c._pick(slot, toReplica); p == nil {
@@ -841,7 +849,7 @@ func (c *clusterClient) _pickMulti(multi []Completed) (retries *connretry, init 
 func (c *clusterClient) pickMulti(ctx context.Context, multi []Completed) (*connretry, bool, error) {
 	conns, hasInit := c._pickMulti(multi)
 	if conns == nil {
-		if err := c.refresh(ctx); err != nil {
+		if err := c.refreshOnNoSlot(ctx); err != nil {
 			return nil, false, err
 		}
 		if conns, hasInit = c._pickMulti(multi); conns == nil {
@@ -1419,7 +1427,7 @@ func (c *clusterClient) _pickMultiCache(multi []CacheableTTL) *connretrycache {
 func (c *clusterClient) pickMultiCache(ctx context.Context, multi []CacheableTTL) (*connretrycache, error) {
 	conns := c._pickMultiCache(multi)
 	if conns == nil {
-		if err := c.refresh(ctx); err != nil {
+		if err := c.refreshOnNoSlot(ctx); err != nil {
 			return nil, err
 		}
 		if conns = c._pickMultiCache(multi); conns == nil {

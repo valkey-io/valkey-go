@@ -6318,11 +6318,11 @@ func TestGetClusterSlotsPreferShards(t *testing.T) {
 		wantCmd      string
 		wantShards   bool
 	}{
-		{version: 8, preferShards: false, wantCmd: "CLUSTER SHARDS", wantShards: true},  // >= 8 always shards
-		{version: 7, preferShards: false, wantCmd: "CLUSTER SLOTS", wantShards: false},  // default keeps 7.x on slots
-		{version: 7, preferShards: true, wantCmd: "CLUSTER SHARDS", wantShards: true},   // opt-in enables shards on 7
-		{version: 6, preferShards: true, wantCmd: "CLUSTER SLOTS", wantShards: false},   // floor: no shards below 7
-		{version: 5, preferShards: true, wantCmd: "CLUSTER SLOTS", wantShards: false},   // RESP2 fallback stays slots
+		{version: 8, preferShards: false, wantCmd: "CLUSTER SHARDS", wantShards: true}, // >= 8 always shards
+		{version: 7, preferShards: false, wantCmd: "CLUSTER SLOTS", wantShards: false}, // default keeps 7.x on slots
+		{version: 7, preferShards: true, wantCmd: "CLUSTER SHARDS", wantShards: true},  // opt-in enables shards on 7
+		{version: 6, preferShards: true, wantCmd: "CLUSTER SLOTS", wantShards: false},  // floor: no shards below 7
+		{version: 5, preferShards: true, wantCmd: "CLUSTER SLOTS", wantShards: false},  // RESP2 fallback stays slots
 	} {
 		t.Run(fmt.Sprintf("v%d_prefer%v", tc.version, tc.preferShards), func(t *testing.T) {
 			var got string
@@ -12580,5 +12580,36 @@ func TestClusterClientSendToReplicasConnsSurviveFailover(t *testing.T) {
 	}
 	if !readonly[redirect] {
 		t.Fatal("a conn dialed by redirectOrNew should be dialed with READONLY")
+	}
+}
+
+func TestClusterNoSlotDoesNotAmplifyRefresh(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	var refreshes atomic.Int32
+	m := &mockConn{DoFn: func(cmd Completed) ValkeyResult {
+		if cmd.Commands()[0] == "CLUSTER" {
+			refreshes.Add(1)
+			return singleSlotResp
+		}
+		return ValkeyResult{}
+	}}
+	client, err := newClusterClient(
+		&ClientOption{InitAddress: []string{":0"}},
+		func(dst string, opt *ClientOption) conn { return m },
+		newRetryer(defaultRetryDelayFn),
+	)
+	if err != nil {
+		t.Fatalf("unexpected err %v", err)
+	}
+	defer client.Close()
+
+	before := refreshes.Load()
+	for range 20 {
+		if err := client.Do(context.Background(), client.B().Get().Key("a").Build()).Error(); err != ErrNoSlot {
+			t.Fatalf("unexpected err %v", err)
+		}
+	}
+	if delta := refreshes.Load() - before; delta > 1 {
+		t.Fatalf("expected at most 1 refresh for 20 ErrNoSlot requests, got %d", delta)
 	}
 }
