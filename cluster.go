@@ -94,7 +94,7 @@ func newClusterClient(opt *ClientOption, connFn connFn, retryer retryHandler) (*
 	client.connFn = func(dst string, opt *ClientOption) conn {
 		cc := connFn(dst, opt)
 		cc.SetOnCloseHook(func(err error) {
-			client.errorRefresh() // a connection broke
+			client.lazyRefresh()
 		})
 		return cc
 	}
@@ -171,13 +171,14 @@ func (c *clusterClient) periodicRefresh() {
 	c.sc.DelayDo(delay, c._lazyRefresh)
 }
 
-// errorRefresh schedules the refresh after an error that shows that a node of the slot map is failing: it cannot
-// be reached, its connection broke, or the cluster answers CLUSTERDOWN or LOADING. waitRefresh uses it too, for
-// requests that keep being redirected. Instead of the long random delay of lazyRefresh, it waits a random delay of
-// up to half a refreshInterval, and refreshInterval spaces the refreshes, so while the errors continue the client
-// refreshes about once per interval, until a refresh shows the change. A lazy refresh already scheduled, whose
-// random delay is up to 30s in large clusters, runs within the same half interval instead. Without an interval,
-// that is with a negative MinRefreshInterval, it is a lazy refresh, as before.
+// errorRefresh schedules the refresh after a request fails with an error that shows that a node of the slot map is
+// failing: it cannot be reached, its connection broke, or the cluster answers CLUSTERDOWN or LOADING. waitRefresh
+// uses it too, for requests that keep being redirected. Instead of the long random delay of lazyRefresh, it waits a
+// random delay of up to half a refreshInterval, and refreshInterval spaces the refreshes, so while the errors
+// continue the client refreshes about once per interval, until a refresh shows the change. A lazy refresh already
+// scheduled, whose random delay is up to 30s in large clusters, runs within the same half interval instead. Without
+// an interval, that is with a negative MinRefreshInterval, it is a lazy refresh, as before. A connection that closes
+// without a failing request, as when it reaches ConnLifetime, only schedules a lazy refresh from its close hook.
 func (c *clusterClient) errorRefresh() {
 	iv := c.refreshInterval()
 	if iv <= 0 {

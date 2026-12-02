@@ -13157,6 +13157,69 @@ func TestClusterErrorRefresh(t *testing.T) {
 	}
 }
 
+// A connection that closes schedules a lazy refresh, as before, also when it closes because it reached
+// ConnLifetime: closing is not a node failure, so it neither refreshes within half an interval nor pulls forward a
+// lazy refresh still in its delay. A request that fails on a node that cannot be reached still does both.
+func TestClusterCloseHookLazyRefresh(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	m := newSWCluster(swHealthy)
+	var mu sync.Mutex
+	var hooks []func(error)
+	connFn := func(dst string, opt *ClientOption) conn {
+		return &closeHookConn{mockConn: m.connFn(dst, opt).(*mockConn), onSet: func(fn func(error)) {
+			mu.Lock()
+			hooks = append(hooks, fn)
+			mu.Unlock()
+		}}
+	}
+	opt := &ClientOption{InitAddress: []string{"discovery:6379"}}
+	opt.ClusterOption.PreferInitAddressRefresh = true
+	client, err := newClusterClient(opt, connFn, newRetryer(defaultRetryDelayFn))
+	if err != nil {
+		t.Fatalf("newClusterClient: %v", err)
+	}
+	t.Cleanup(client.Close)
+	iv := client.refreshInterval()
+	time.Sleep(iv)           // so that a refresh is not held back by the initial one
+	swDelayedRefresh(client) // a lazy refresh in its delay, as after a MOVED or a periodic tick in a large cluster
+	before := m.refreshCount()
+
+	mu.Lock()
+	closing := append([]func(error){}, hooks...)
+	mu.Unlock()
+	if len(closing) == 0 {
+		t.Fatal("the client set no close hook")
+	}
+	for i := 0; i < 3; i++ { // connections that reach their lifetime, one after another
+		for _, hook := range closing {
+			hook(errConnExpired)
+		}
+	}
+	time.Sleep(2 * iv)
+	if n := m.refreshCount() - before; n != 0 {
+		t.Fatalf("closed connections started %d refreshes, want none: closing is not a node failure", n)
+	}
+
+	m.setDown(swAddr2, true)
+	start := time.Now()
+	if err := client.Do(context.Background(), client.B().Set().Key(swMissingKey).Value("v").Build()).Error(); err == nil {
+		t.Fatal("a request to the node that is down succeeded")
+	}
+	swWaitRefreshes(t, m, before+1)
+	swCheckWithin(t, "the refresh after the failing request", m.refreshTimes()[before].Sub(start), 0, iv/2+swSlack)
+	for client.sc.suppressing() != 0 { // let the refresh finish
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// closeHookConn is a mockConn that passes the close hook set on it to onSet.
+type closeHookConn struct {
+	*mockConn
+	onSet func(func(error))
+}
+
+func (c *closeHookConn) SetOnCloseHook(fn func(error)) { c.onSet(fn) }
+
 // A ShardsRefreshInterval tick starts a lazy refresh whose random delay stays within the interval, so that the
 // client refreshes about once per interval also when the delay of a lazy refresh is longer, as in large clusters.
 func TestClusterPeriodicRefreshFollowsInterval(t *testing.T) {
