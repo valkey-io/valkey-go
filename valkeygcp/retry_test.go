@@ -36,10 +36,10 @@ func TestRetryDelay_StopsAfterMaxAttempts(t *testing.T) {
 	}
 }
 
-// Memorystore IAM backend errors (ERR_IAM_EXHAUSTED, ERR_IAM_OTHER), which connect and the
-// dial gate back off, are recognized; other errors are not. ERR_IAM_OTHER, which may mean an
-// invalid username, is told apart. Their backoff starts at most at 250ms and can pass the 2s
-// cap of memorystoreRetryDelay, up to 10s.
+// Memorystore IAM backend errors (ERR_IAM_EXHAUSTED, ERR_IAM_OTHER), which
+// connectWithRetries and the dial gate back off, are recognized; other errors are not.
+// ERR_IAM_OTHER, which may mean an invalid username, is told apart. Their backoff starts at
+// most at 250ms and can pass the 2s cap of memorystoreRetryDelay, up to 10s.
 func TestIAMBackoff(t *testing.T) {
 	for msg, other := range map[string]bool{
 		"ERR (ERR_IAM_EXHAUSTED) Memorystore IAM authentication backend quota exceeded.": false,

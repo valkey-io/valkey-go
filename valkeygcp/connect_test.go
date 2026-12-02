@@ -143,6 +143,53 @@ func TestNewClient_IAMRetriesStopAtDeadline(t *testing.T) {
 	}
 }
 
+// The retries of IAM backend errors also cover the reader endpoint fallback: the reader
+// endpoint of an instance without replicas refuses every connection, and the primary
+// endpoint rejects one handshake with ERR_IAM_EXHAUSTED, either the first one, made together
+// with the reader endpoint's, or the one of the fallback client. NewClient retries, and
+// returns the client that uses the primary endpoint until replicas are added.
+func TestNewClient_IAMRetriesWithReaderEndpointFallback(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		throttled int64 // the primary endpoint connection whose handshake gets ERR_IAM_EXHAUSTED
+	}{
+		{"first handshake", 1},
+		{"fallback handshake", 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			primary := newScriptedValkey(t, func(conn int64, args []string) (string, bool) {
+				if strings.EqualFold(args[0], "HELLO") && conn == c.throttled {
+					return iamExhausted, false
+				}
+				return standaloneReply(conn, args)
+			})
+			reader := newScriptedValkey(t, func(int64, []string) (string, bool) {
+				return "-ERR no replicas found\r\n", false
+			})
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			option := valkey.ClientOption{
+				InitAddress: []string{primary.addr()},
+				Standalone:  valkey.StandaloneOption{ReplicaAddress: []string{reader.addr()}},
+			}
+			client, err := NewClient(ctx, option, WithIAMOptions(staticIAM()))
+			if err != nil {
+				t.Fatalf("NewClient: %v", err)
+			}
+			defer client.Close()
+			if _, ok := client.(*primaryUntilReplicas); !ok {
+				t.Fatalf("client is a %T, want a *primaryUntilReplicas", client)
+			}
+			if n := primary.conns.Load(); n <= c.throttled {
+				t.Fatalf("primary endpoint connections = %d, want more than %d (retried)", n, c.throttled)
+			}
+			if err := client.Do(ctx, client.B().Get().Key("k").Build()).Error(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 // Handshake errors other than the IAM backend errors, such as WRONGPASS, are returned at
 // once, without a retry.
 func TestNewClient_OtherHandshakeErrorsNotRetried(t *testing.T) {

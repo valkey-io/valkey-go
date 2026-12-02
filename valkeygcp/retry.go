@@ -17,9 +17,9 @@ const (
 
 	// Memorystore IAM backend errors, which Google says to retry with exponential backoff:
 	// iamBackoff is full jitter over iamBackoffBase·2^attempt, capped at iamBackoffCap. After
-	// maxIAMOtherAttempts handshakes answered with ERR_IAM_OTHER, connect stops retrying for
-	// a username other than "default": Memorystore also sends that error for an invalid
-	// username, which no retry fixes.
+	// maxIAMOtherAttempts handshakes answered with ERR_IAM_OTHER, connectWithRetries stops
+	// retrying for a username other than "default": Memorystore also sends that error for an
+	// invalid username, which no retry fixes.
 	iamBackoffBase      = 250 * time.Millisecond
 	iamBackoffCap       = 10 * time.Second
 	maxIAMOtherAttempts = 3
@@ -32,7 +32,8 @@ const (
 // valkey-go calls it only for errors it retries: network errors, LOADING, and in cluster
 // mode TRYAGAIN and CLUSTERDOWN. An error reply to a connection's HELLO, such as
 // Memorystore's ERR_IAM_*, is not one of them: valkey-go returns that error instead.
-// For ERR_IAM_* replies, connect and the dial gate back off themselves, with iamBackoff.
+// For ERR_IAM_* replies, connectWithRetries and the dial gate back off themselves, with
+// iamBackoff.
 func memorystoreRetryDelay(attempts int, _ valkey.Completed, _ error) time.Duration {
 	if attempts >= maxRetryAttempts {
 		return -1

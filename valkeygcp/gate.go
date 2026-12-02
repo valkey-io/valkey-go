@@ -24,8 +24,8 @@ type dialFunc = func(ctx context.Context, dst string, dialer *net.Dialer, cfg *t
 //
 // The gate learns each handshake's outcome from the first reply on the connection (see
 // gatedConn). It delays dials only after a first successful handshake, so a client that
-// can't connect at all still fails fast; connect backs off construction with the caller's
-// ctx instead.
+// can't connect at all still fails fast; connectWithRetries backs off construction with the
+// caller's ctx instead.
 //
 // The backoff grows by rounds, not by rejections. IAM authentication limits how fast new
 // connections are accepted, and a surge of them, such as after a deploy, is rejected
