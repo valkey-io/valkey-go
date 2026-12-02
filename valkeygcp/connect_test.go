@@ -592,6 +592,54 @@ func TestResolve_DialGateForIAMOnly(t *testing.T) {
 	}
 }
 
+// With IAM and no dialer of the caller's, a client gets both the dial gate and the dial wait:
+// the gate wraps the dial wait. This holds because ResolveClientOption sets the dial wait (in
+// withDefaults) before it installs the gate, and withDefaults sets a DialCtxFn only when there
+// is none. Installing the gate first would drop the dial wait for IAM clients.
+func TestResolve_DialGateWrapsDialWait(t *testing.T) {
+	opt, err := ResolveClientOption(context.Background(), initOption("10.0.0.15:6379"), WithIAMOptions(staticIAM()))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The gate: a connection to a node comes back gated.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	conn, err := opt.DialCtxFn(context.Background(), ln.Addr().String(), &net.Dialer{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, gated := conn.(*gatedConn)
+	_ = conn.Close()
+	if !gated {
+		t.Fatalf("the connection is a %T, want a *gatedConn", conn)
+	}
+
+	// The dial wait under it: after a refused dial to a node, new dials to it are skipped.
+	// The wait after a failure is random and can be very short, so this tries 20 times, as
+	// TestResolveClientOption_DialWait does.
+	closed, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := closed.Addr().String()
+	_ = closed.Close()
+	skipped := 0
+	for range 20 {
+		_, err := opt.DialCtxFn(context.Background(), refused, &net.Dialer{}, nil)
+		var waitErr *dialWaitError
+		if errors.As(err, &waitErr) {
+			skipped++
+		}
+	}
+	if skipped == 0 {
+		t.Fatal("no dial to a refused address was skipped in 20 tries: IAM clients don't get the dial wait")
+	}
+}
+
 // chunkConn returns one chunk per Read.
 type chunkConn struct {
 	net.Conn
