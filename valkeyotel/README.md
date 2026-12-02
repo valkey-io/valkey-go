@@ -17,6 +17,12 @@ Client side command metrics:
  - `valkey_command_duration_seconds`: histogram of command duration
  - `valkey_command_errors`: number of command errors
 
+`valkey_command_duration_seconds` samples recorded by `DoCache`/`DoMultiCache` carry a
+`db.cache.source` attribute saying where the response(s) came from: `local` (every
+result was served from the client-side memory) or `remote` (at least one result needed
+the server, including results with errors). An empty `DoMultiCache` call, as well as
+plain `Do`/`DoMulti`/... calls, produce samples with no such attribute.
+
 ```golang
 package main
 
