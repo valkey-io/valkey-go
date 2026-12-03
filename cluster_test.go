@@ -4287,9 +4287,7 @@ func TestClusterClientErr(t *testing.T) {
 		if v, err := client.Do(context.Background(), client.B().Get().Key("a").Build()).ToString(); err != nil || v != "b" {
 			t.Fatalf("unexpected resp %v %v", v, err)
 		}
-		// 6 connections for the init address and the topology, 1 more when :0 redirects the command to its own
-		// address, which reconnects to it, and 5 for the topology refresh that the third MOVED waits for.
-		if atomic.LoadInt64(&check) != 12 {
+		if atomic.LoadInt64(&check) != 6 {
 			t.Fatalf("unexpected check count %v", check)
 		}
 	})
@@ -12798,7 +12796,7 @@ func TestClusterClientRedirectToExistingConn(t *testing.T) {
 	})
 }
 
-// Tests for the topology refresh options: ClusterOption.MinRefreshInterval and MaxRefreshDelay.
+// Tests for the delay of a lazy topology refresh, and for failovers with a mocked cluster.
 
 // swNode is a node in a CLUSTER SHARDS reply built by swShardsReply.
 type swNode struct {
@@ -12865,9 +12863,6 @@ const (
 	swAddr1 = "10.0.0.1:6379" // primary of slots 0-8191
 	swAddr2 = "10.0.0.2:6379" // primary of slots 8192-16383, fails
 	swAddr3 = "10.0.0.3:6379" // replica of swAddr2, promoted in its place
-
-	// swSlack bounds how much later than expected a request may return in these tests (scheduling, -race).
-	swSlack = 150 * time.Millisecond
 )
 
 var (
@@ -12880,7 +12875,6 @@ var (
 		{from: 0, to: 8191, nodes: []swNode{swPrimary(swAddr1)}},
 		{from: 8192, to: 16383, nodes: []swNode{{addr: swAddr2, role: "master", health: "fail"}, swReplica(swAddr3)}},
 	}
-	swMissingKey = swKeysInSlots(1, 8192, 16383)[0]
 )
 
 // swCluster serves CLUSTER SHARDS from a topology that tests change, and answers other commands with the
@@ -12937,12 +12931,6 @@ func swPrimaryOf(shards []swShard, slot uint16) string {
 		}
 	}
 	return ""
-}
-
-func (m *swCluster) refreshTimes() []time.Time {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return append([]time.Time(nil), m.refreshes...)
 }
 
 func (m *swCluster) refreshCount() int {
@@ -13011,223 +12999,53 @@ func newSWClient(t *testing.T, m *swCluster, opt ClusterOption) *clusterClient {
 	return client
 }
 
-func swGet(ctx context.Context, client *clusterClient, key string) (string, time.Duration, error) {
-	start := time.Now()
-	v, err := client.Do(ctx, client.B().Get().Key(key).Build()).ToString()
-	return v, time.Since(start), err
-}
-
-func swCheckWithin(t *testing.T, what string, got, from, to time.Duration) {
-	t.Helper()
-	if got < from || got > to {
-		t.Errorf("%s took %v, want between %v and %v", what, got, from, to)
-	}
-}
-
-// swCheckSpacing checks that refreshes were received at least interval apart.
-func swCheckSpacing(t *testing.T, times []time.Time, interval time.Duration) {
-	t.Helper()
-	for i := 1; i < len(times); i++ {
-		if gap := times[i].Sub(times[i-1]); gap < interval {
-			t.Errorf("refresh %d started %v after the previous one, want at least %v", i, gap, interval)
-		}
-	}
-}
-
-func TestClusterRefreshDefaults(t *testing.T) {
-	t.Run("automatic interval by cluster size", func(t *testing.T) {
-		for _, tc := range []struct {
-			n    int
-			want time.Duration
-		}{
-			{n: 0, want: 250 * time.Millisecond},
-			{n: 6, want: 250 * time.Millisecond},
-			{n: 250, want: 250 * time.Millisecond},
-			{n: 500, want: 500 * time.Millisecond},
-			{n: 1000, want: time.Second},
-			{n: 5000, want: time.Second},
-		} {
-			if got := clusterRefreshAutoInterval(tc.n); got != tc.want {
-				t.Errorf("clusterRefreshAutoInterval(%d) = %v, want %v", tc.n, got, tc.want)
-			}
-		}
-	})
-	withNodes := func(n int, opt ClusterOption) *clusterClient {
-		conns := make(map[string]connrole, n)
-		for i := 0; i < n; i++ {
-			conns[fmt.Sprintf("%d", i)] = connrole{}
-		}
-		return &clusterClient{conns: conns, opt: &ClientOption{ClusterOption: opt}}
-	}
-	t.Run("zero, set and negative values", func(t *testing.T) {
-		for _, tc := range []struct {
-			name     string
-			opt      ClusterOption
-			interval time.Duration
-		}{
-			{name: "zero", interval: 250 * time.Millisecond},
-			{name: "set", opt: ClusterOption{MinRefreshInterval: 70 * time.Millisecond}, interval: 70 * time.Millisecond},
-			{name: "negative", opt: ClusterOption{MinRefreshInterval: -1}, interval: 0},
-		} {
-			c := withNodes(6, tc.opt)
-			if got := c.refreshInterval(); got != tc.interval {
-				t.Errorf("%s: refreshInterval() = %v, want %v", tc.name, got, tc.interval)
-			}
-		}
-	})
-	t.Run("delay of a lazy refresh by cluster size, set, and -1", func(t *testing.T) {
-		for _, tc := range []struct {
-			n            int
-			want, before time.Duration
-		}{
-			{n: 6, want: 250 * time.Millisecond, before: time.Second},
-			{n: 99, want: 250 * time.Millisecond, before: time.Second},
-			{n: 550, want: 250*time.Millisecond + 450*(30*time.Second-250*time.Millisecond)/900, before: time.Second + 450*29*time.Second/900},
-			{n: 1000, want: 30 * time.Second, before: 30 * time.Second},
-		} {
-			c := clusterClientWithConnCount(tc.n)
-			if got := c.lazyRefreshMaxDelay(); got != tc.want {
-				t.Errorf("%d nodes: default bound %v, want %v", tc.n, got, tc.want)
-			}
-			c.opt.ClusterOption.MaxRefreshDelay = -1
-			if got := c.lazyRefreshMaxDelay(); got != tc.before {
-				t.Errorf("%d nodes: bound with -1 %v, want the previous %v", tc.n, got, tc.before)
-			}
-		}
-		// A value that is set is used as it is, below or above the automatic bound.
-		for _, tc := range []struct {
-			n   int
-			set time.Duration
-		}{{n: 1000, set: 50 * time.Millisecond}, {n: 1, set: 10 * time.Second}} {
-			c := clusterClientWithConnCount(tc.n)
-			c.opt.ClusterOption.MaxRefreshDelay = tc.set
-			if got := c.lazyRefreshMaxDelay(); got != tc.set {
-				t.Errorf("%d nodes, MaxRefreshDelay %v: bound %v", tc.n, tc.set, got)
-			}
-		}
-		// The batch delay keeps following the size of the cluster.
-		c := clusterClientWithConnCount(1000)
-		c.opt.ClusterOption.MaxRefreshDelay = 50 * time.Millisecond
-		if got, want := c.clusterRefreshBatchDelay(), 100*time.Millisecond; got != want {
-			t.Errorf("batch delay %v, want %v", got, want)
-		}
-	})
-}
-
-// After an error that shows that a node is failing, the client refreshes within half an interval, and then about
-// once per interval while the errors continue, instead of after the random delay of a lazy refresh. A lazy refresh
-// already in its delay, which is up to 30s in large clusters, does not hold this back: the errors make it run
-// within the same half interval.
-func TestClusterErrorRefresh(t *testing.T) {
-	defer ShouldNotLeak(SetupLeakDetection())
+// The random delay of a lazy refresh grows with the size of the cluster, and stays below ShardsRefreshInterval when
+// that is set and shorter.
+func TestClusterRefreshStartDelayShardsRefreshInterval(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		pending bool
+		nodes    int
+		interval time.Duration
+		bound    time.Duration
 	}{
-		{name: "no refresh scheduled"},
-		{name: "a lazy refresh in its delay", pending: true},
+		{nodes: 6, bound: time.Second},
+		{nodes: 6, interval: 100 * time.Millisecond, bound: 100 * time.Millisecond},
+		{nodes: 6, interval: 10 * time.Second, bound: time.Second},
+		{nodes: 1000, bound: 30 * time.Second},
+		{nodes: 1000, interval: 2 * time.Second, bound: 2 * time.Second},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			m := newSWCluster(swHealthy)
-			client := newSWClient(t, m, ClusterOption{})
-			iv := client.refreshInterval()
-			time.Sleep(iv) // so that the first refresh is not held back by the initial one
-			if tc.pending {
-				swDelayedRefresh(client)
+		c := clusterClientWithConnCount(tc.nodes)
+		c.opt.ClusterOption.ShardsRefreshInterval = tc.interval
+		var longest time.Duration
+		for i := 0; i < 1000; i++ {
+			d := c.clusterRefreshStartDelay()
+			if d < 0 || d >= tc.bound {
+				t.Fatalf("%d nodes, ShardsRefreshInterval %v: delay %v, want below %v", tc.nodes, tc.interval, d, tc.bound)
 			}
-			m.setDown(swAddr2, true)
-			start := time.Now()
-			for end := start.Add(4 * iv); time.Now().Before(end); {
-				// a write, which is not retried: a read would be retried until the node is back
-				if err := client.Do(context.Background(), client.B().Set().Key(swMissingKey).Value("v").Build()).Error(); err == nil {
-					t.Fatal("a request to the node that is down succeeded")
-				}
-				time.Sleep(5 * time.Millisecond)
-			}
-			times := m.refreshTimes()[1:] // without the initial refresh
-			if len(times) < 3 {
-				t.Fatalf("got %d refreshes in %v, want about one per %v", len(times), 4*iv, iv)
-			}
-			swCheckWithin(t, "the first refresh after the error", times[0].Sub(start), 0, iv/2+swSlack)
-			swCheckSpacing(t, times, iv)
-			for client.sc.suppressing() != 0 { // let the last refresh finish
-				time.Sleep(time.Millisecond)
-			}
-		})
-	}
-}
-
-// A connection that closes schedules a lazy refresh, as before, also when it closes because it reached
-// ConnLifetime: closing is not a node failure, so it neither refreshes within half an interval nor pulls forward a
-// lazy refresh still in its delay. A request that fails on a node that cannot be reached still does both.
-func TestClusterCloseHookLazyRefresh(t *testing.T) {
-	defer ShouldNotLeak(SetupLeakDetection())
-	m := newSWCluster(swHealthy)
-	var mu sync.Mutex
-	var hooks []func(error)
-	connFn := func(dst string, opt *ClientOption) conn {
-		return &closeHookConn{mockConn: m.connFn(dst, opt).(*mockConn), onSet: func(fn func(error)) {
-			mu.Lock()
-			hooks = append(hooks, fn)
-			mu.Unlock()
-		}}
-	}
-	opt := &ClientOption{InitAddress: []string{"discovery:6379"}}
-	opt.ClusterOption.PreferInitAddressRefresh = true
-	client, err := newClusterClient(opt, connFn, newRetryer(defaultRetryDelayFn))
-	if err != nil {
-		t.Fatalf("newClusterClient: %v", err)
-	}
-	t.Cleanup(client.Close)
-	iv := client.refreshInterval()
-	time.Sleep(iv)           // so that a refresh is not held back by the initial one
-	swDelayedRefresh(client) // a lazy refresh in its delay, as after a MOVED or a periodic tick in a large cluster
-	before := m.refreshCount()
-
-	mu.Lock()
-	closing := append([]func(error){}, hooks...)
-	mu.Unlock()
-	if len(closing) == 0 {
-		t.Fatal("the client set no close hook")
-	}
-	for i := 0; i < 3; i++ { // connections that reach their lifetime, one after another
-		for _, hook := range closing {
-			hook(errConnExpired)
+			longest = max(longest, d)
+		}
+		if longest < tc.bound/2 {
+			t.Errorf("%d nodes, ShardsRefreshInterval %v: the longest of 1000 delays was %v, want them spread up to %v",
+				tc.nodes, tc.interval, longest, tc.bound)
 		}
 	}
-	time.Sleep(2 * iv)
-	if n := m.refreshCount() - before; n != 0 {
-		t.Fatalf("closed connections started %d refreshes, want none: closing is not a node failure", n)
-	}
-
-	m.setDown(swAddr2, true)
-	start := time.Now()
-	if err := client.Do(context.Background(), client.B().Set().Key(swMissingKey).Value("v").Build()).Error(); err == nil {
-		t.Fatal("a request to the node that is down succeeded")
-	}
-	swWaitRefreshes(t, m, before+1)
-	swCheckWithin(t, "the refresh after the failing request", m.refreshTimes()[before].Sub(start), 0, iv/2+swSlack)
-	for client.sc.suppressing() != 0 { // let the refresh finish
-		time.Sleep(time.Millisecond)
-	}
 }
-
-// closeHookConn is a mockConn that passes the close hook set on it to onSet.
-type closeHookConn struct {
-	*mockConn
-	onSet func(func(error))
-}
-
-func (c *closeHookConn) SetOnCloseHook(fn func(error)) { c.onSet(fn) }
 
 // A ShardsRefreshInterval tick starts a lazy refresh whose random delay stays within the interval, so that the
-// client refreshes about once per interval also when the delay of a lazy refresh is longer, as in large clusters.
+// client refreshes about once per interval also in a large cluster, where the delay of a lazy refresh is up to 30s.
 func TestClusterPeriodicRefreshFollowsInterval(t *testing.T) {
 	defer ShouldNotLeak(SetupLeakDetection())
 	const every = 300 * time.Millisecond
-	m := newSWCluster(swHealthy)
-	// a 10s delay, like that of a cluster of a few hundred nodes, would allow at most one refresh in the test
-	client := newSWClient(t, m, ClusterOption{ShardsRefreshInterval: every, MaxRefreshDelay: 10 * time.Second})
+	large := append([]swShard(nil), swHealthy...)
+	nodes := append([]swNode(nil), large[1].nodes...)
+	for i := 0; i < 1000; i++ { // replicas, so that the client knows a cluster of 1000 nodes
+		nodes = append(nodes, swReplica(fmt.Sprintf("10.0.1.%d:%d", i/250, 6379+i%250)))
+	}
+	large[1].nodes = nodes
+	m := newSWCluster(large)
+	client := newSWClient(t, m, ClusterOption{ShardsRefreshInterval: every})
+	if d := client.clusterRefreshMaxDelay(); d != 30*time.Second {
+		t.Fatalf("the client should know a cluster of 1000 nodes, with lazy refreshes delayed up to 30s, got %v", d)
+	}
 	time.Sleep(5 * every)
 	client.Close() // stops the ticks before the leak check
 	if n := m.refreshCount() - 1; n < 3 {
@@ -13238,68 +13056,10 @@ func TestClusterPeriodicRefreshFollowsInterval(t *testing.T) {
 	}
 }
 
-// swDelayedRefresh schedules a lazy refresh with a delay far longer than any test, as a periodic tick or a MOVED
-// does with the random delay of up to 30s of a cluster of 1000 nodes. The test must expedite it.
-func swDelayedRefresh(client *clusterClient) {
-	client.sc.DelayDo(time.Hour, client._lazyRefresh)
-}
-
-// swWaitRefreshes waits until m has received n refreshes.
-func swWaitRefreshes(t *testing.T, m *swCluster, n int) {
-	t.Helper()
-	for deadline := time.Now().Add(3 * time.Second); m.refreshCount() < n; time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("got %d refreshes, want %d", m.refreshCount(), n)
-		}
-	}
-}
-
-// The lazy refresh checks MinRefreshInterval when its random delay is over, not when it is scheduled, so it
-// also waits for a refresh that finished in between.
-func TestClusterLazyRefreshMinRefreshInterval(t *testing.T) {
-	defer ShouldNotLeak(SetupLeakDetection())
-	const interval = 200 * time.Millisecond
-
-	t.Run("waits until the interval has passed", func(t *testing.T) {
-		m := newSWCluster(swHealthy)
-		client := newSWClient(t, m, ClusterOption{MinRefreshInterval: interval})
-		client.sc.DelayDo(0, client._lazyRefresh) // a lazy refresh whose random delay is over right after a refresh
-		swWaitRefreshes(t, m, 2)
-		swCheckSpacing(t, m.refreshTimes(), interval)
-	})
-
-	t.Run("starts at once after the interval", func(t *testing.T) {
-		m := newSWCluster(swHealthy)
-		client := newSWClient(t, m, ClusterOption{MinRefreshInterval: interval})
-		time.Sleep(interval) // for example, an idle client
-		start := time.Now()
-		client.sc.DelayDo(0, client._lazyRefresh)
-		swWaitRefreshes(t, m, 2)
-		swCheckWithin(t, "the lazy refresh", m.refreshTimes()[1].Sub(start), 0, swSlack)
-	})
-
-	t.Run("stops waiting when the client is closed", func(t *testing.T) {
-		m := newSWCluster(swHealthy)
-		client := newSWClient(t, m, ClusterOption{MinRefreshInterval: time.Minute})
-		client.sc.DelayDo(0, client._lazyRefresh)
-		client.Close()
-		for deadline := time.Now().Add(time.Second); client.sc.suppressing() != 0; time.Sleep(time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatal("the lazy refresh still waits for the interval after Close")
-			}
-		}
-		if n := m.refreshCount(); n != 1 {
-			t.Fatalf("got %d refreshes, want only the initial one", n)
-		}
-	})
-}
-
 // TestClusterFailoverScenarios runs every command path from concurrent goroutines through a crash, a crash
-// with the promotion held, a planned failover and a slot migration, with the refresh options at their defaults
-// and turned off with -1. It checks that no command outlives its context, that the errors are the expected
-// ones, that the commands sent after the cluster settles succeed, and, with the defaults, that the refreshes
-// stay paced while every shard has a primary. While a shard has no primary, a request for one of its slots refreshes
-// and fails with ErrNoSlot, as before.
+// with the promotion held, a planned failover and a slot migration. It checks that no command outlives its
+// context, that the errors are the expected ones, and that the commands sent after the cluster settles succeed.
+// While a shard has no primary, a request for one of its slots refreshes and fails with ErrNoSlot, as before.
 func TestClusterFailoverScenarios(t *testing.T) {
 	defer ShouldNotLeak(SetupLeakDetection())
 	const (
@@ -13346,24 +13106,17 @@ func TestClusterFailoverScenarios(t *testing.T) {
 			{100 * time.Millisecond, func(m *swCluster) { m.setTopology(migrated) }},
 		}},
 	}
-	variants := []struct {
-		name   string
-		opt    ClusterOption
-		settle time.Duration // how long after the last step every command must succeed
-	}{
-		// a refresh after an error within 125ms, then every 250ms
-		{name: "defaults", settle: 600 * time.Millisecond},
-		// as before: no limit, and the lazy refreshes after their random delay of up to 1s
-		{name: "turned off", opt: ClusterOption{MinRefreshInterval: -1, MaxRefreshDelay: -1}, settle: time.Second + 100*time.Millisecond},
-	}
+	// How long after the last step every command must succeed: the errors schedule a lazy refresh, which starts
+	// after a random delay of up to 1s in this small cluster.
+	const settle = time.Second + 100*time.Millisecond
 	affected := swKeysInSlots(20, 8192, 16383)
 	healthy := swKeysInSlots(5, 0, 8191)
 	for _, sc := range scenarios {
-		for _, v := range variants {
-			t.Run(sc.name+"/"+v.name, func(t *testing.T) {
+		{
+			t.Run(sc.name, func(t *testing.T) {
 				m := newSWCluster(swHealthy)
 				m.redirect = true
-				client := newSWClient(t, m, v.opt)
+				client := newSWClient(t, m, ClusterOption{})
 				start := time.Now()
 				for _, st := range sc.steps {
 					tm := time.AfterFunc(st.at, func() { st.do(m) })
@@ -13378,7 +13131,7 @@ func TestClusterFailoverScenarios(t *testing.T) {
 					mu.Lock()
 					defer mu.Unlock()
 					key := what + ": " + err.Error()
-					if since := began.Sub(start); since > sc.settled+v.settle {
+					if since := began.Sub(start); since > sc.settled+settle {
 						late = append(late, fmt.Sprintf("%s at +%v", key, since.Round(time.Millisecond)))
 					}
 					failures[key]++
@@ -13435,227 +13188,14 @@ func TestClusterFailoverScenarios(t *testing.T) {
 				for _, l := range late {
 					t.Errorf("failed after the cluster settled: %s", l)
 				}
-				// The refreshes the client schedules are spaced by the interval. The requests for a shard without a
-				// primary refresh on their own, as before, so the scenarios with such a shard are not checked.
-				if v.opt.MinRefreshInterval == 0 && !sc.noPrimary {
-					iv := client.refreshInterval()
-					times := m.refreshTimes()
-					swCheckSpacing(t, times, iv)
-					if limit := int(runFor/iv) + 3; len(times) > limit {
-						t.Errorf("got %d refreshes in %v, want at most %d", len(times), runFor, limit)
-					}
-				}
 				t.Logf("%d refreshes, %d MOVED replies, failures %v", m.refreshCount(), m.movedCount(), failures)
 			})
 		}
 	}
 }
 
-// loopCluster serves the topology slotsMultiResp, where 127.0.0.1:0 owns slot 5061, from nodes that answer every
-// command for that slot with MOVED to the other node, as nodes that disagree on its owner do, until agree is set:
-// then 127.0.0.1:0 serves it.
-type loopCluster struct {
-	calls atomic.Int64
-	agree atomic.Bool
-}
-
-func (l *loopCluster) reply(owner bool, other string) ValkeyResult {
-	l.calls.Add(1)
-	if owner && l.agree.Load() {
-		return NewResult(strmsg('+', "OK"), nil)
-	}
-	return NewResult(strmsg('-', "MOVED 5061 "+other), nil)
-}
-
-func (l *loopCluster) node(owner bool, other string) *mockConn {
-	return &mockConn{
-		DoOverride: map[string]func(cmd Completed) ValkeyResult{"CLUSTER SLOTS": func(Completed) ValkeyResult { return slotsMultiResp }},
-		DoFn:       func(cmd Completed) ValkeyResult { return l.reply(owner, other) },
-		DoCacheFn:  func(cmd Cacheable, ttl time.Duration) ValkeyResult { return l.reply(owner, other) },
-		DoMultiFn: func(multi ...Completed) *valkeyresults {
-			resps := make([]ValkeyResult, len(multi))
-			for i := range multi {
-				resps[i] = l.reply(owner, other)
-			}
-			return &valkeyresults{s: resps}
-		},
-		DoMultiCacheFn: func(multi ...CacheableTTL) *valkeyresults {
-			resps := make([]ValkeyResult, len(multi))
-			for i := range multi {
-				resps[i] = l.reply(owner, other)
-			}
-			return &valkeyresults{s: resps}
-		},
-	}
-}
-
-// newLoopClient returns a client of l. Each connection it makes is a new mockConn, so a reconnection shows.
-func newLoopClient(t *testing.T, l *loopCluster, opt ClusterOption) *clusterClient {
-	t.Helper()
-	client, err := newClusterClient(&ClientOption{InitAddress: []string{"127.0.0.1:0"}, ClusterOption: opt},
-		func(dst string, _ *ClientOption) conn {
-			switch dst {
-			case "127.0.0.1:0":
-				return l.node(true, "127.0.2.1:0")
-			case "127.0.2.1:0":
-				return l.node(false, "127.0.0.1:0")
-			}
-			return &mockConn{DoOverride: map[string]func(cmd Completed) ValkeyResult{"CLUSTER SLOTS": func(Completed) ValkeyResult { return slotsMultiResp }}}
-		}, newRetryer(defaultRetryDelayFn))
-	if err != nil {
-		t.Fatalf("unexpected err %v", err)
-	}
-	t.Cleanup(client.Close)
-	return client
-}
-
-// Nodes that redirect a command to each other used to be followed at network speed until the command's context
-// ended, forever without a deadline, and a redirect back to the first node replaced its connection each time.
-// Now the client follows two MOVED redirects directly, then waits for the topology refresh that MOVED schedules,
-// one round per refresh.
-func TestClusterClientRedirectLoop(t *testing.T) {
-	defer ShouldNotLeak(SetupLeakDetection())
-	opt := ClusterOption{MinRefreshInterval: 50 * time.Millisecond}
-
-	t.Run("paced until the deadline", func(t *testing.T) {
-		l := &loopCluster{}
-		client := newLoopClient(t, l, opt)
-		client.mu.RLock()
-		a, b := client.conns["127.0.0.1:0"].conn, client.conns["127.0.2.1:0"].conn
-		client.mu.RUnlock()
-		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-		defer cancel()
-		start := time.Now()
-		err := client.Do(ctx, client.B().Get().Key("bar").Build()).Error()
-		if err != context.DeadlineExceeded {
-			t.Fatalf("got %v, want context.DeadlineExceeded", err)
-		}
-		swCheckWithin(t, "the command", time.Since(start), 300*time.Millisecond, 300*time.Millisecond+swSlack)
-		if n := l.calls.Load(); n > 20 { // 3 redirects, then one round per 50ms refresh
-			t.Fatalf("the nodes were asked %d times, want at most one round per refresh", n)
-		}
-		client.mu.RLock()
-		same := client.conns["127.0.0.1:0"].conn == a && client.conns["127.0.2.1:0"].conn == b
-		client.mu.RUnlock()
-		if !same {
-			t.Fatal("the loop should not replace the connections of the nodes it bounces between")
-		}
-	})
-
-	t.Run("ends when the client is closed", func(t *testing.T) {
-		l := &loopCluster{}
-		client := newLoopClient(t, l, opt)
-		closing := time.AfterFunc(100*time.Millisecond, client.Close)
-		defer closing.Stop()
-		start := time.Now()
-		if err := client.Do(context.Background(), client.B().Get().Key("bar").Build()).Error(); err != ErrClosing {
-			t.Fatalf("got %v, want ErrClosing", err)
-		}
-		swCheckWithin(t, "the command", time.Since(start), 100*time.Millisecond, 100*time.Millisecond+swSlack)
-	})
-
-	t.Run("settles when the nodes agree", func(t *testing.T) {
-		l := &loopCluster{}
-		client := newLoopClient(t, l, opt)
-		agree := time.AfterFunc(100*time.Millisecond, func() { l.agree.Store(true) })
-		defer agree.Stop()
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		start := time.Now()
-		if v, err := client.Do(ctx, client.B().Get().Key("bar").Build()).ToString(); err != nil || v != "OK" {
-			t.Fatalf("got (%q, %v), want OK", v, err)
-		}
-		// at the latest with the refresh after the agreement: within half an interval, and an interval after the
-		// previous one, instead of after the random delay of up to 1s of a lazy refresh
-		swCheckWithin(t, "the command", time.Since(start), 100*time.Millisecond, 100*time.Millisecond+4*opt.MinRefreshInterval+swSlack)
-	})
-
-	t.Run("DoMulti", func(t *testing.T) {
-		l := &loopCluster{}
-		client := newLoopClient(t, l, opt)
-		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-		defer cancel()
-		resps := client.DoMulti(ctx, client.B().Get().Key("bar").Build(), client.B().Get().Key("bar").Build())
-		for i, r := range resps {
-			if err := r.Error(); err != context.DeadlineExceeded {
-				t.Fatalf("command %d: got %v, want context.DeadlineExceeded", i, err)
-			}
-		}
-		if n := l.calls.Load(); n > 40 {
-			t.Fatalf("the nodes were asked %d times, want at most one round per refresh", n)
-		}
-	})
-
-	t.Run("DoCache", func(t *testing.T) {
-		l := &loopCluster{}
-		client := newLoopClient(t, l, opt)
-		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-		defer cancel()
-		if err := client.DoCache(ctx, client.B().Get().Key("bar").Cache(), time.Minute).Error(); err != context.DeadlineExceeded {
-			t.Fatalf("got %v, want context.DeadlineExceeded", err)
-		}
-	})
-
-	// With a negative MinRefreshInterval, the refresh that a redirected command waits for is a lazy refresh. The
-	// first MOVED reply already scheduled one with a random delay of up to MaxRefreshDelay, here 20s; the command
-	// must not wait for that delay.
-	t.Run("without an interval the wait ends at once", func(t *testing.T) {
-		l := &loopCluster{}
-		client := newLoopClient(t, l, ClusterOption{MinRefreshInterval: -1, MaxRefreshDelay: 20 * time.Second})
-		agree := time.AfterFunc(100*time.Millisecond, func() { l.agree.Store(true) })
-		defer agree.Stop()
-		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-		defer cancel()
-		start := time.Now()
-		if v, err := client.Do(ctx, client.B().Get().Key("bar").Build()).ToString(); err != nil || v != "OK" {
-			t.Fatalf("got (%q, %v), want OK", v, err)
-		}
-		swCheckWithin(t, "the command", time.Since(start), 100*time.Millisecond, 100*time.Millisecond+swSlack)
-	})
-
-	// The slot map says that 127.0.2.1:0 owns "foo", and every refresh says so again, like a refresh from a node
-	// that has not seen the change yet. Once the nodes agree, 127.0.2.1:0 still redirects to 127.0.0.1:0, which
-	// serves the command. The client follows one redirect after each refresh, so it gets there.
-	t.Run("a stale refresh does not hold the command back", func(t *testing.T) {
-		for _, tc := range []struct {
-			name string
-			do   func(ctx context.Context, client *clusterClient) error
-		}{
-			{"Do", func(ctx context.Context, client *clusterClient) error {
-				return client.Do(ctx, client.B().Get().Key("foo").Build()).Error()
-			}},
-			{"DoCache", func(ctx context.Context, client *clusterClient) error {
-				return client.DoCache(ctx, client.B().Get().Key("foo").Cache(), time.Minute).Error()
-			}},
-			{"DoMulti", func(ctx context.Context, client *clusterClient) error {
-				resps := client.DoMulti(ctx, client.B().Get().Key("foo").Build(), client.B().Get().Key("foo").Build())
-				return errors.Join(resps[0].Error(), resps[1].Error())
-			}},
-			{"DoMultiCache", func(ctx context.Context, client *clusterClient) error {
-				resps := client.DoMultiCache(ctx, CT(client.B().Get().Key("foo").Cache(), time.Minute),
-					CT(client.B().Get().Key("foo").Cache(), time.Minute))
-				return errors.Join(resps[0].Error(), resps[1].Error())
-			}},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				l := &loopCluster{}
-				client := newLoopClient(t, l, opt)
-				agree := time.AfterFunc(100*time.Millisecond, func() { l.agree.Store(true) })
-				defer agree.Stop()
-				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-				defer cancel()
-				start := time.Now()
-				if err := tc.do(ctx, client); err != nil {
-					t.Fatalf("got %v, want OK", err)
-				}
-				swCheckWithin(t, "the command", time.Since(start), 100*time.Millisecond, 100*time.Millisecond+4*opt.MinRefreshInterval+swSlack)
-			})
-		}
-	})
-}
-
-// A command redirected twice in a row, because the node it was sent to is two moves behind, still follows both
-// redirects directly.
+// A command redirected twice in a row, because the node it was sent to is two moves behind, follows both
+// redirects.
 func TestClusterClientMovedTwoHops(t *testing.T) {
 	var calls [3]atomic.Int64
 	serve := func(i int, reply string) *mockConn {
@@ -13680,7 +13220,7 @@ func TestClusterClientMovedTwoHops(t *testing.T) {
 		t.Fatalf("got (%q, %v), want OK", v, err)
 	}
 	if took := time.Since(start); took > 100*time.Millisecond {
-		t.Fatalf("took %v: two hops should not wait for a refresh", took)
+		t.Fatalf("took %v: the two redirects should be followed directly", took)
 	}
 	if calls[0].Load() != 1 || calls[1].Load() != 1 || calls[2].Load() != 1 {
 		t.Fatalf("got calls %d/%d/%d, want one each", calls[0].Load(), calls[1].Load(), calls[2].Load())
