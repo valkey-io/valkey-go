@@ -692,6 +692,13 @@ type ZSliceCmd struct {
 
 func (cmd *ZSliceCmd) from(res valkey.ValkeyResult) {
 	if cmd.single {
+		// ZPOPMAX and ZPOPMIN without a count reply with an empty array,
+		// instead of a single member and score, when the key doesn't exist.
+		if arr, err := res.ToArray(); err == nil && len(arr) == 0 {
+			cmd.SetVal([]Z{})
+			cmd.setIsCacheHit(res.IsCacheHit())
+			return
+		}
 		s, err := res.AsZScore()
 		if err != nil {
 			cmd.SetErr(err)
@@ -796,6 +803,15 @@ type KeyValueSliceCmd struct {
 
 func (cmd *KeyValueSliceCmd) from(res valkey.ValkeyResult) {
 	arr, err := res.ToArray()
+	if len(arr) > 0 && !arr[0].IsArray() {
+		// RESP2 replies with [key, value, ...] instead of [[key, value], ...]
+		kv, err := res.AsStrSlice()
+		for i := 0; i+1 < len(kv); i += 2 {
+			cmd.val = append(cmd.val, KeyValue{Key: kv[i], Value: kv[i+1]})
+		}
+		cmd.SetErr(err)
+		return
+	}
 	for _, a := range arr {
 		kv, _ := a.AsStrSlice()
 		for i := 0; i < len(kv); i += 2 {
@@ -1143,13 +1159,14 @@ func (cmd *XPendingCmd) from(res valkey.ValkeyResult) {
 		cmd.SetErr(err)
 		return
 	}
+	// A group without pending entries has nil as its lower and higher IDs and consumers.
 	lower, err := arr[1].ToString()
-	if err != nil {
+	if err != nil && !valkey.IsValkeyNil(err) {
 		cmd.SetErr(err)
 		return
 	}
 	higher, err := arr[2].ToString()
-	if err != nil {
+	if err != nil && !valkey.IsValkeyNil(err) {
 		cmd.SetErr(err)
 		return
 	}
@@ -1159,7 +1176,7 @@ func (cmd *XPendingCmd) from(res valkey.ValkeyResult) {
 		Higher: higher,
 	}
 	consumerArr, err := arr[3].ToArray()
-	if err != nil {
+	if err != nil && !valkey.IsValkeyNil(err) {
 		cmd.SetErr(err)
 		return
 	}
@@ -2044,7 +2061,7 @@ func (cmd *ClusterShardsCmd) from(res valkey.ValkeyResult) {
 	}
 	val := make([]ClusterShard, 0, len(arr))
 	for _, v := range arr {
-		dict, err := v.ToMap()
+		dict, err := v.AsMap()
 		if err != nil {
 			cmd.SetErr(err)
 			return
@@ -2072,7 +2089,7 @@ func (cmd *ClusterShardsCmd) from(res valkey.ValkeyResult) {
 			}
 			shard.Nodes = make([]Node, len(arr))
 			for i := 0; i < len(arr); i++ {
-				nodeMap, err := arr[i].ToMap()
+				nodeMap, err := arr[i].AsMap()
 				if err != nil {
 					cmd.SetErr(err)
 					return
@@ -3075,7 +3092,7 @@ type TopKInfoCmd struct {
 
 func (cmd *TopKInfoCmd) from(res valkey.ValkeyResult) {
 	info := TopKInfo{}
-	m, err := res.ToMap()
+	m, err := res.AsMap()
 	if err != nil {
 		cmd.err = err
 		return
