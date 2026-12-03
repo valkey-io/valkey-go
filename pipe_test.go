@@ -834,8 +834,6 @@ availability_zone:us-west-1a
 						{typ: ':', intlen: 3},
 					},
 				))
-			mock.Expect("CLIENT", "TRACKING", "ON", "OPTIN").
-				ReplyString("OK")
 			mock.Expect("CLIENT", "SETINFO", "LIB-NAME", LibName).
 				ReplyError("UNKNOWN COMMAND")
 			mock.Expect("CLIENT", "SETINFO", "LIB-VER", LibVer).
@@ -928,8 +926,6 @@ availability_zone:us-west-1a
 						{typ: ':', intlen: 3},
 					},
 				))
-			mock.Expect("CLIENT", "TRACKING", "ON", "OPTIN").
-				ReplyString("OK")
 			mock.Expect("CLIENT", "SETINFO", "LIB-NAME", LibName).
 				ReplyError("UNKNOWN COMMAND")
 			mock.Expect("CLIENT", "SETINFO", "LIB-VER", LibVer).
