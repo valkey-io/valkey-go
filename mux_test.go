@@ -1483,6 +1483,7 @@ func BenchmarkClientSideCachingDoMultiCacheHit(b *testing.B) {
 		if err := c.Dial(); err != nil {
 			panic(err)
 		}
+		b.Cleanup(c.Close)
 		b.SetParallelism(100)
 		b.ResetTimer()
 		return c
