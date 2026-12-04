@@ -851,6 +851,25 @@ func (e *ExpectedXAutoClaim) SetErr(err error) {
 	e.exp.setErr(err)
 }
 
+type ExpectedXAutoClaimWithDeleted struct{ exp *expectation }
+
+func (e *ExpectedXAutoClaimWithDeleted) SetVal(messages []valkeycompat.XMessage, start string, deletedIDs []string) {
+	deleted := make([]valkey.ValkeyMessage, 0, len(deletedIDs))
+	for _, id := range deletedIDs {
+		deleted = append(deleted, mock.ValkeyString(id))
+	}
+	e.exp.resultSet = true
+	e.exp.result = mock.Result(mock.ValkeyArray(
+		mock.ValkeyString(start),
+		xMessagesValkeyArray(messages),
+		mock.ValkeyArray(deleted...),
+	))
+}
+
+func (e *ExpectedXAutoClaimWithDeleted) SetErr(err error) {
+	e.exp.setErr(err)
+}
+
 type ExpectedXAutoClaimJustID struct{ exp *expectation }
 
 func (e *ExpectedXAutoClaimJustID) SetVal(ids []string, start string) {
