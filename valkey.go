@@ -345,6 +345,10 @@ type ClusterOption struct {
 	// Enable this ONLY if your engine's CLUSTER SHARDS is fixed: Valkey >= 7.2.6 or Redis >= 8.0.
 	// Do NOT enable it on Redis 7.x: its CLUSTER SHARDS returns wrong topology after a failover.
 	PreferClusterShards bool
+
+	// LazyRefreshOnNoSlot schedules a background topology refresh instead of refreshing
+	// synchronously on every request for an unassigned slot when a refresh succeeded recently.
+	LazyRefreshOnNoSlot bool
 }
 
 // StandaloneOption is the options for the standalone client.
