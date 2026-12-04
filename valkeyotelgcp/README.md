@@ -162,7 +162,7 @@ The Telemetry API stores OTLP metrics in Google Cloud Managed Service for Promet
 | 5 | Memorystore CPU utilization, memory utilization and connected clients |
 
 - **Service** filters on `job`, the service name.
-- **Memorystore instance** filters Memorystore's own metrics by instance ID, and valkey-go's metrics by `valkey.instance`. Set `MemorystoreInstance` to the instance ID, so valkey-go's charts follow the same choice.
+- **Memorystore instance** filters Memorystore's own metrics by instance ID, and valkey-go's metrics by `valkey.instance`. Set `MemorystoreInstance` to the instance ID, so valkey-go's charts follow the same choice. Applications that don't set it show up only while no instance is selected.
 - The client-side cache chart stays empty unless the application uses `DoCache`.
 - Memorystore's own metrics arrive about five minutes later than valkey-go's.
 

@@ -56,7 +56,7 @@
             "dataSets": [
               {
                 "timeSeriesQuery": {
-                  "prometheusQuery": "sum by (job) (rate(valkey_do_cache_hits{job=~\"${service.value}\", \"valkey.instance\"=~\"${memorystore_instance.value}\"}[5m])) / (sum by (job) (rate(valkey_do_cache_hits{job=~\"${service.value}\", \"valkey.instance\"=~\"${memorystore_instance.value}\"}[5m])) + (sum by (job) (rate(valkey_do_cache_miss{job=~\"${service.value}\", \"valkey.instance\"=~\"${memorystore_instance.value}\"}[5m])) or sum by (job) (rate(valkey_do_cache_hits{job=~\"${service.value}\", \"valkey.instance\"=~\"${memorystore_instance.value}\"}[5m])) * 0))",
+                  "prometheusQuery": "(sum by (job) (rate(valkey_do_cache_hits{job=~\"${service.value}\", \"valkey.instance\"=~\"${memorystore_instance.value}\"}[5m]) or rate(valkey_do_cache_hits{job=~\"${service.value}\", \"valkey.instance\"=\"\", ${memorystore_instance}}[5m])) or sum by (job) (rate(valkey_do_cache_miss{job=~\"${service.value}\", \"valkey.instance\"=~\"${memorystore_instance.value}\"}[5m]) or rate(valkey_do_cache_miss{job=~\"${service.value}\", \"valkey.instance\"=\"\", ${memorystore_instance}}[5m])) * 0) / ((sum by (job) (rate(valkey_do_cache_hits{job=~\"${service.value}\", \"valkey.instance\"=~\"${memorystore_instance.value}\"}[5m]) or rate(valkey_do_cache_hits{job=~\"${service.value}\", \"valkey.instance\"=\"\", ${memorystore_instance}}[5m])) or sum by (job) (rate(valkey_do_cache_miss{job=~\"${service.value}\", \"valkey.instance\"=~\"${memorystore_instance.value}\"}[5m]) or rate(valkey_do_cache_miss{job=~\"${service.value}\", \"valkey.instance\"=\"\", ${memorystore_instance}}[5m])) * 0) + (sum by (job) (rate(valkey_do_cache_miss{job=~\"${service.value}\", \"valkey.instance\"=~\"${memorystore_instance.value}\"}[5m]) or rate(valkey_do_cache_miss{job=~\"${service.value}\", \"valkey.instance\"=\"\", ${memorystore_instance}}[5m])) or sum by (job) (rate(valkey_do_cache_hits{job=~\"${service.value}\", \"valkey.instance\"=~\"${memorystore_instance.value}\"}[5m]) or rate(valkey_do_cache_hits{job=~\"${service.value}\", \"valkey.instance\"=\"\", ${memorystore_instance}}[5m])) * 0))",
                   "unitOverride": "10^2.%"
                 },
                 "plotType": "LINE",
@@ -84,7 +84,7 @@
             "dataSets": [
               {
                 "timeSeriesQuery": {
-                  "prometheusQuery": "histogram_quantile(0.5, sum by (le) (rate(valkey_command_duration_seconds_bucket{job=~\"${service.value}\", \"valkey.instance\"=~\"${memorystore_instance.value}\"}[5m])))",
+                  "prometheusQuery": "histogram_quantile(0.5, sum by (le) (rate(valkey_command_duration_seconds_bucket{job=~\"${service.value}\", \"valkey.instance\"=~\"${memorystore_instance.value}\"}[5m]) or rate(valkey_command_duration_seconds_bucket{job=~\"${service.value}\", \"valkey.instance\"=\"\", ${memorystore_instance}}[5m])))",
                   "unitOverride": "s"
                 },
                 "plotType": "LINE",
@@ -93,7 +93,7 @@
               },
               {
                 "timeSeriesQuery": {
-                  "prometheusQuery": "histogram_quantile(0.95, sum by (le) (rate(valkey_command_duration_seconds_bucket{job=~\"${service.value}\", \"valkey.instance\"=~\"${memorystore_instance.value}\"}[5m])))",
+                  "prometheusQuery": "histogram_quantile(0.95, sum by (le) (rate(valkey_command_duration_seconds_bucket{job=~\"${service.value}\", \"valkey.instance\"=~\"${memorystore_instance.value}\"}[5m]) or rate(valkey_command_duration_seconds_bucket{job=~\"${service.value}\", \"valkey.instance\"=\"\", ${memorystore_instance}}[5m])))",
                   "unitOverride": "s"
                 },
                 "plotType": "LINE",
@@ -102,7 +102,7 @@
               },
               {
                 "timeSeriesQuery": {
-                  "prometheusQuery": "histogram_quantile(0.99, sum by (le) (rate(valkey_command_duration_seconds_bucket{job=~\"${service.value}\", \"valkey.instance\"=~\"${memorystore_instance.value}\"}[5m])))",
+                  "prometheusQuery": "histogram_quantile(0.99, sum by (le) (rate(valkey_command_duration_seconds_bucket{job=~\"${service.value}\", \"valkey.instance\"=~\"${memorystore_instance.value}\"}[5m]) or rate(valkey_command_duration_seconds_bucket{job=~\"${service.value}\", \"valkey.instance\"=\"\", ${memorystore_instance}}[5m])))",
                   "unitOverride": "s"
                 },
                 "plotType": "LINE",
@@ -131,7 +131,7 @@
             "dataSets": [
               {
                 "timeSeriesQuery": {
-                  "prometheusQuery": "histogram_quantile(0.99, sum by (le, operation) (rate(valkey_command_duration_seconds_bucket{job=~\"${service.value}\", \"valkey.instance\"=~\"${memorystore_instance.value}\"}[5m])))",
+                  "prometheusQuery": "histogram_quantile(0.99, sum by (le, operation) (rate(valkey_command_duration_seconds_bucket{job=~\"${service.value}\", \"valkey.instance\"=~\"${memorystore_instance.value}\"}[5m]) or rate(valkey_command_duration_seconds_bucket{job=~\"${service.value}\", \"valkey.instance\"=\"\", ${memorystore_instance}}[5m])))",
                   "unitOverride": "s"
                 },
                 "plotType": "LINE",
@@ -159,7 +159,7 @@
             "dataSets": [
               {
                 "timeSeriesQuery": {
-                  "prometheusQuery": "sum by (operation) (rate(valkey_command_duration_seconds_count{job=~\"${service.value}\", \"valkey.instance\"=~\"${memorystore_instance.value}\"}[5m]))",
+                  "prometheusQuery": "sum by (operation) (rate(valkey_command_duration_seconds_count{job=~\"${service.value}\", \"valkey.instance\"=~\"${memorystore_instance.value}\"}[5m]) or rate(valkey_command_duration_seconds_count{job=~\"${service.value}\", \"valkey.instance\"=\"\", ${memorystore_instance}}[5m]))",
                   "unitOverride": "1/s"
                 },
                 "plotType": "LINE",
@@ -187,7 +187,7 @@
             "dataSets": [
               {
                 "timeSeriesQuery": {
-                  "prometheusQuery": "sum by (operation) (rate(valkey_command_errors{job=~\"${service.value}\", \"valkey.instance\"=~\"${memorystore_instance.value}\"}[5m]))",
+                  "prometheusQuery": "sum by (operation) (rate(valkey_command_errors{job=~\"${service.value}\", \"valkey.instance\"=~\"${memorystore_instance.value}\"}[5m]) or rate(valkey_command_errors{job=~\"${service.value}\", \"valkey.instance\"=\"\", ${memorystore_instance}}[5m]))",
                   "unitOverride": "1/s"
                 },
                 "plotType": "LINE",
@@ -215,7 +215,7 @@
             "dataSets": [
               {
                 "timeSeriesQuery": {
-                  "prometheusQuery": "sum by (instance) (valkey_dial_conns{job=~\"${service.value}\", \"valkey.instance\"=~\"${memorystore_instance.value}\"})"
+                  "prometheusQuery": "sum by (instance) (valkey_dial_conns{job=~\"${service.value}\", \"valkey.instance\"=~\"${memorystore_instance.value}\"} or valkey_dial_conns{job=~\"${service.value}\", \"valkey.instance\"=\"\", ${memorystore_instance}})"
                 },
                 "plotType": "LINE",
                 "targetAxis": "Y1"
@@ -242,7 +242,7 @@
             "dataSets": [
               {
                 "timeSeriesQuery": {
-                  "prometheusQuery": "sum(rate(valkey_dial_attempt{job=~\"${service.value}\", \"valkey.instance\"=~\"${memorystore_instance.value}\"}[5m]))",
+                  "prometheusQuery": "sum(rate(valkey_dial_attempt{job=~\"${service.value}\", \"valkey.instance\"=~\"${memorystore_instance.value}\"}[5m]) or rate(valkey_dial_attempt{job=~\"${service.value}\", \"valkey.instance\"=\"\", ${memorystore_instance}}[5m]))",
                   "unitOverride": "1/s"
                 },
                 "plotType": "LINE",
@@ -251,7 +251,7 @@
               },
               {
                 "timeSeriesQuery": {
-                  "prometheusQuery": "sum(rate(valkey_dial_success{job=~\"${service.value}\", \"valkey.instance\"=~\"${memorystore_instance.value}\"}[5m]))",
+                  "prometheusQuery": "sum(rate(valkey_dial_success{job=~\"${service.value}\", \"valkey.instance\"=~\"${memorystore_instance.value}\"}[5m]) or rate(valkey_dial_success{job=~\"${service.value}\", \"valkey.instance\"=\"\", ${memorystore_instance}}[5m]))",
                   "unitOverride": "1/s"
                 },
                 "plotType": "LINE",
@@ -280,7 +280,7 @@
             "dataSets": [
               {
                 "timeSeriesQuery": {
-                  "prometheusQuery": "histogram_quantile(0.99, sum by (le) (rate(valkey_dial_latency_bucket{job=~\"${service.value}\", \"valkey.instance\"=~\"${memorystore_instance.value}\"}[5m])))",
+                  "prometheusQuery": "histogram_quantile(0.99, sum by (le) (rate(valkey_dial_latency_bucket{job=~\"${service.value}\", \"valkey.instance\"=~\"${memorystore_instance.value}\"}[5m]) or rate(valkey_dial_latency_bucket{job=~\"${service.value}\", \"valkey.instance\"=\"\", ${memorystore_instance}}[5m])))",
                   "unitOverride": "s"
                 },
                 "plotType": "LINE",
