@@ -347,7 +347,8 @@ type ClusterOption struct {
 	PreferClusterShards bool
 
 	// LazyRefreshOnNoSlot schedules a background topology refresh instead of refreshing
-	// synchronously on every request for an unassigned slot when a refresh succeeded recently.
+	// synchronously on every request for an unassigned slot. The request does not wait for
+	// the refreshed topology and continues with the current slot map.
 	LazyRefreshOnNoSlot bool
 }
 
