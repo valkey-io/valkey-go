@@ -531,6 +531,111 @@ func TestReadAttr(t *testing.T) {
 	}
 }
 
+// https://valkey.io/topics/protocol/#attributes
+func TestReadPrefixAttrStream(t *testing.T) {
+	cases := []struct {
+		name      string
+		data      string
+		want      string
+		wantErr   error
+		wantErrIs string
+	}{
+		{
+			name: "bulk string",
+			data: "|1\r\n$14\r\nkey-popularity\r\n*2\r\n$7\r\nkey:123\r\n:90\r\n$39\r\nSome real reply following the attribute\r\n",
+			want: "Some real reply following the attribute",
+		},
+		{
+			name: "verbatim string",
+			data: "|1\r\n+k\r\n+v\r\n=15\r\ntxt:Some string\r\n",
+			want: "txt:Some string",
+		},
+		{
+			name: "chunked string",
+			data: "|1\r\n+k\r\n+v\r\n$?\r\n;4\r\nHell\r\n;5\r\no wor\r\n;1\r\nd\r\n;0\r\n",
+			want: "Hello word",
+		},
+		{
+			name: "multiple attributes before bulk string",
+			data: "|1\r\n+a\r\n:1\r\n|1\r\n+b\r\n:2\r\n$5\r\nhello\r\n",
+			want: "hello",
+		},
+		{
+			name: "push and attribute before bulk string",
+			data: ">2\r\n+ignore\r\n+ignore\r\n|1\r\n+a\r\n:1\r\n$5\r\nhello\r\n",
+			want: "hello",
+		},
+		{
+			name: "simple string",
+			data: "|1\r\n+k\r\n+v\r\n+OK\r\n",
+			want: "OK",
+		},
+		{
+			name:    "resp2 null bulk string",
+			data:    "|1\r\n+k\r\n+v\r\n$-1\r\n",
+			wantErr: Nil,
+		},
+		{
+			name:    "resp3 null",
+			data:    "|1\r\n+k\r\n+v\r\n_\r\n",
+			wantErr: Nil,
+		},
+		{
+			name:    "resp2 null array",
+			data:    "|1\r\n+k\r\n+v\r\n*-1\r\n",
+			wantErr: Nil,
+		},
+		{
+			name: "streamed attribute map before bulk string",
+			data: "|?\r\n+k\r\n+v\r\n.\r\n$5\r\nhello\r\n",
+			want: "hello",
+		},
+		{
+			name:      "unsupported map reports map type",
+			data:      "|1\r\n+k\r\n+v\r\n%1\r\n+a\r\n+b\r\n",
+			wantErrIs: `unsupported valkey "map" response for streaming read`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for i := 1; i <= len(tc.data); i++ {
+				buf := bytes.NewBuffer(nil)
+				n, err, clean := streamTo(bufio.NewReader(io.LimitReader(strings.NewReader(tc.data), int64(i))), buf)
+				if i < len(tc.data) {
+					if err == nil {
+						t.Fatalf("unexpected no error at byte %d", i)
+					}
+					if clean {
+						t.Fatalf("unexpected clean=true on truncated input at byte %d", i)
+					}
+					continue
+				}
+				if tc.wantErr != nil {
+					if err != tc.wantErr {
+						t.Fatalf("expected err %v, got %v", tc.wantErr, err)
+					}
+				} else if tc.wantErrIs != "" {
+					if err == nil || err.Error() != tc.wantErrIs {
+						t.Fatalf("expected err %q, got %v", tc.wantErrIs, err)
+					}
+				} else if err != nil {
+					t.Fatalf("unexpected err: %v", err)
+				}
+				if buf.String() != tc.want {
+					t.Fatalf("expected %q, got %q", tc.want, buf.String())
+				}
+				if n != int64(len(tc.want)) {
+					t.Fatalf("expected n=%d, got %d", len(tc.want), n)
+				}
+				if !clean {
+					t.Fatalf("expected clean=true, got false")
+				}
+			}
+		})
+	}
+}
+
 func TestReadRESP2NullString(t *testing.T) {
 	data := "$-1\r\n"
 	for i := 1; i <= len(data); i++ {
