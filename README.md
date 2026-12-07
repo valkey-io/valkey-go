@@ -105,6 +105,8 @@ valkey-go had the highest throughput of the three clients in every case below. W
 | 3-node cluster, 160 | 851k | 157k | 241k | 43k |
 | 3-node cluster, 960 | 1,896k | 158k | 461k | 43k |
 
+![Throughput of valkey-go, go-redis, go-redis with auto-pipelining and GLIDE: SET with 64-byte values on 1,024 keys](https://raw.githubusercontent.com/mnalawade-10/valkey-go-gcp/f41f7192f6839dd1d8bce2e41156afc6a187dd35/charts/throughput.png)
+
 **p99 latency at a fixed request rate:** single server, 80% GET and 20% SET with 100-byte values.
 
 | Requests per second | valkey-go | go-redis | go-redis auto-pipelining | GLIDE |
@@ -112,6 +114,8 @@ valkey-go had the highest throughput of the three clients in every case below. W
 | 2,000 | 0.38 ms | 0.37 ms | 2.64 ms | 0.52 ms |
 | 10,000 | 0.35 ms | 0.47 ms | 2.59 ms | 0.40 ms |
 | 20,000 | 0.22 ms | 0.28 ms | 2.79 ms | 0.56 ms |
+
+![p99 latency of valkey-go, go-redis, go-redis with auto-pipelining and GLIDE at 2,000, 10,000 and 20,000 requests per second](https://raw.githubusercontent.com/mnalawade-10/valkey-go-gcp/f41f7192f6839dd1d8bce2e41156afc6a187dd35/charts/latency.png)
 
 How it was measured: on Nov 23, 2026, on a 24-vCPU VM (AMD EPYC 7B12) with Valkey 9.0.8 in Docker (host networking), the server and the benchmark pinned to separate CPU cores, Go 1.27.3, medians of 10 runs. Clients: valkey-go v1.0.80, go-redis v9.23.0 (out of the box, and separately with auto-pipelining) and GLIDE for Go v2.6.1. They use their default settings, except that in the throughput test GLIDE's request timeout is 5 seconds, so slow replies don't count as errors. Absolute numbers depend on the machine: go-redis without auto-pipelining sends one command per round trip on each connection, so here it stays near the server's limit of about 52,000 such commands per second.
 
@@ -189,11 +193,39 @@ Cached responses, including Valkey Nils, will be invalidated either when being n
 
 ### Benchmark
 
-Server-assisted client-side caching can dramatically boost latencies and throughput just like **having a valkey replica right inside your application**. For example:
+Server-assisted client-side caching can dramatically boost latencies and throughput just like **having a valkey replica right inside your application**.
 
-![client_test_get](https://github.com/rueian/rueidis-benchmark/blob/master/client_test_get_10.png)
+**Reads through each client's cache:** 100 hot keys on a single server, each updated every 100 ms by a writer, and 8 goroutines reading random keys through each client's cache for 10 seconds, with a 60-second cache TTL. A read is stale if it returns a version older than one whose write was already acknowledged when the read started.
 
-Benchmark source code: https://github.com/rueian/rueidis-benchmark
+| Client | Reads per second | Read p99 | Stale reads | Longest stale read |
+| :--- | ---: | ---: | ---: | ---: |
+| valkey-go `DoCache` | 7.2M | 1.6 µs | 0.02% | 1 ms |
+| go-redis client-side cache (experimental) | 4.5M | 3.4 µs | 2.29% | 11 ms |
+| GLIDE cache, server-assisted (opt-in) | 92k | 264 µs | 0.09% | 1 ms |
+| GLIDE cache, time-based (default) | 94k | 224 µs | 99.50% | 10 s, the whole test |
+| valkey-go without a cache | 64k | 236 µs | 0% | none |
+
+![Reads per second and stale reads through the client-side caches of valkey-go, go-redis and GLIDE](https://raw.githubusercontent.com/mnalawade-10/valkey-go-gcp/f41f7192f6839dd1d8bce2e41156afc6a187dd35/charts/cache_clients.png)
+
+**`DoCache` against `Do` at fixed hit rates:** reads of 100-byte values on a single server, with a set share of them going to 1,000 hot keys and the rest to keys that don't exist.
+
+| Hits | In flight | `Do`: requests per second | `DoCache`: requests per second | `Do`: p99 | `DoCache`: p99 |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| 50% | 1 | 15k | 18k | 0.10 ms | 0.17 ms |
+| 50% | 10 | 74k | 88k | 0.25 ms | 0.38 ms |
+| 50% | 100 | 348k | 191k | 0.54 ms | 1.71 ms |
+| 90% | 1 | 16k | 77k | 0.10 ms | 0.14 ms |
+| 90% | 10 | 74k | 409k | 0.25 ms | 0.30 ms |
+| 90% | 100 | 346k | 916k | 0.54 ms | 1.43 ms |
+| 99% | 1 | 16k | 471k | 0.10 ms | 0.09 ms |
+| 99% | 10 | 74k | 2,161k | 0.25 ms | 0.12 ms |
+| 99% | 100 | 347k | 3,193k | 0.56 ms | 0.44 ms |
+
+![Requests per second of valkey-go's DoCache against Do at 50%, 90% and 99% cache hits](https://raw.githubusercontent.com/mnalawade-10/valkey-go-gcp/f41f7192f6839dd1d8bce2e41156afc6a187dd35/charts/cache_hit_rates.png)
+
+At 90% and 99% hits, `DoCache` served 2.6 to 30 times the requests of `Do`. A miss costs more than a plain read, because the server starts tracking the key and the client stores the entry: at 50% hits with 100 requests in flight, `DoCache` served 45% fewer requests, and its p99 was higher at 50% and 90% hits.
+
+Measured in the same run, on the same machine and with the same client versions as the benchmark comparison above; go-redis's client-side cache is experimental in v9.23.0. Benchmark source code and raw results: https://github.com/mnalawade-10/valkey-go-gcp/tree/go-client-benchmark
 
 ### Client-Side Caching Helpers
 
