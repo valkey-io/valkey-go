@@ -1670,7 +1670,7 @@ retry:
 		goto retry
 	}
 	if addr, mode := c.shouldRefreshRetry(err, ctx); c.retry && mode != RedirectNone {
-		if mode == RedirectMove {
+		if mode == RedirectMove && !c.replicaOnly() { // with ReplicaOnly the refresh updates the replica route, as before
 			c.redirectOrNew(addr, cc, subscribe.Slot(), mode) // so that the retry goes to the new owner of the slot
 		}
 		shouldRetry := c.retryHandler.WaitOrSkipRetry(ctx, attempts, subscribe, err)

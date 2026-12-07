@@ -13064,7 +13064,7 @@ func TestClusterFailoverScenarios(t *testing.T) {
 	defer ShouldNotLeak(SetupLeakDetection())
 	const (
 		reqTimeout = 300 * time.Millisecond
-		runFor     = 2 * time.Second
+		runFor     = 3 * time.Second // at least 1s after the last scenario settles, so that the late check has requests
 	)
 	promoted := []swShard{
 		{from: 0, to: 8191, nodes: []swNode{swPrimary(swAddr1)}},
@@ -13123,9 +13123,10 @@ func TestClusterFailoverScenarios(t *testing.T) {
 					defer tm.Stop()
 				}
 				var (
-					mu       sync.Mutex
-					failures = map[string]int{}
-					late     []string
+					mu          sync.Mutex
+					failures    = map[string]int{}
+					late        []string
+					afterSettle atomic.Int64 // requests started after the cluster settled
 				)
 				fail := func(what string, err error, began time.Time) {
 					mu.Lock()
@@ -13166,6 +13167,9 @@ func TestClusterFailoverScenarios(t *testing.T) {
 							}
 							ctx, cancel := context.WithTimeout(context.Background(), reqTimeout)
 							began := time.Now()
+							if began.Sub(start) > sc.settled+settle {
+								afterSettle.Add(1)
+							}
 							switch i % 5 {
 							case 0:
 								check("Do GET", began, client.Do(ctx, b.Get().Key(k).Build()).Error())
@@ -13187,6 +13191,9 @@ func TestClusterFailoverScenarios(t *testing.T) {
 				wg.Wait()
 				for _, l := range late {
 					t.Errorf("failed after the cluster settled: %s", l)
+				}
+				if afterSettle.Load() == 0 {
+					t.Error("no request started after the cluster settled, so nothing checked that requests succeed again")
 				}
 				t.Logf("%d refreshes, %d MOVED replies, failures %v", m.refreshCount(), m.movedCount(), failures)
 			})
@@ -13224,6 +13231,32 @@ func TestClusterClientMovedTwoHops(t *testing.T) {
 	}
 	if calls[0].Load() != 1 || calls[1].Load() != 1 || calls[2].Load() != 1 {
 		t.Fatalf("got calls %d/%d/%d, want one each", calls[0].Load(), calls[1].Load(), calls[2].Load())
+	}
+}
+
+// With ReplicaOnly the slot map points to replicas, so a MOVED reply to SSUBSCRIBE, which names a primary, leaves the
+// route to the topology refresh, as before: the retry goes to the replica route of the slot again.
+func TestClusterClientReceiveMovedReplicaOnly(t *testing.T) {
+	var calls atomic.Int64
+	replica := &mockConn{ReceiveFn: func(ctx context.Context, subscribe Completed, fn func(PubSubMessage)) error {
+		if calls.Add(1) == 1 {
+			return NewResult(strmsg('-', "MOVED 5061 127.0.4.1:0"), nil).Error() // a primary the client has no connection to
+		}
+		return nil
+	}}
+	client := newMovedTestClient(t, map[string]*mockConn{"127.0.0.1:0": replica}, false)
+	client.opt.ReplicaOnly = true
+	client.mu.Lock()
+	client.wslots[5061] = replica // the replica route of the slot
+	client.mu.Unlock()
+	if err := client.Receive(context.Background(), client.B().Ssubscribe().Channel("bar").Build(), func(PubSubMessage) {}); err != nil {
+		t.Fatalf("unexpected err %v", err)
+	}
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("the replica route was asked %d times, want 2: the retry should go to it again", n)
+	}
+	if client._pick(5061, false) != replica {
+		t.Fatal("with ReplicaOnly, MOVED must not replace the replica route of the slot")
 	}
 }
 
