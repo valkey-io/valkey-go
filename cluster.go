@@ -620,17 +620,16 @@ func (c *clusterClient) pick(ctx context.Context, slot uint16, toReplica bool) (
 func (c *clusterClient) redirectOrNew(addr string, prev conn, slot uint16, mode RedirectMode) conn {
 	c.mu.RLock()
 	cc := c.conns[addr]
-	// With ReplicaOnly the slot map points to replicas, which get the writes too, so a MOVED that names a connected
-	// node is usually a replica naming its primary: the route is left to the topology refresh.
-	stale := !c.replicaOnly() && mode == RedirectMove && slot != cmds.InitSlot && cc.conn != nil && !c.routesTo(slot, cc.conn)
+	stale := cc.conn != nil && c.learnsFrom(prev, slot, mode) && !c.routesTo(slot, cc.conn)
 	c.mu.RUnlock()
 	if cc.conn != nil && prev != cc.conn {
 		if stale {
 			// MOVED is authoritative for the slot. Remember the new owner, as the branches below do,
 			// so the following commands for the slot go there directly instead of being redirected
-			// again until the next topology refresh.
+			// again until the next topology refresh. Check again under the write lock, since another
+			// redirect or a refresh may have changed the route meanwhile.
 			c.mu.Lock()
-			if c.conns[addr].conn == cc.conn {
+			if c.conns[addr].conn == cc.conn && c.learnsFrom(prev, slot, mode) {
 				c.routeMoved(slot, addr, cc.conn)
 			}
 			c.mu.Unlock()
@@ -638,6 +637,12 @@ func (c *clusterClient) redirectOrNew(addr string, prev conn, slot uint16, mode 
 		return cc.conn
 	}
 	c.mu.Lock()
+	if atomic.LoadUint32(&c.stop) != 0 {
+		// Close may have closed the conns already, so install none, as nothing would close it: the command goes
+		// back to prev and fails with ErrClosing.
+		c.mu.Unlock()
+		return prev
+	}
 	if cc = c.conns[addr]; cc.conn == nil {
 		p := c.connFn(addr, c.opt)
 		cc = connrole{conn: p}
@@ -659,9 +664,34 @@ func (c *clusterClient) redirectOrNew(addr string, prev conn, slot uint16, mode 
 		if mode == RedirectMove && slot != cmds.InitSlot { // MOVED should always point to the primary.
 			c.routeMoved(slot, addr, p)
 		}
+	} else if c.learnsFrom(prev, slot, mode) && !c.routesTo(slot, cc.conn) {
+		// another redirect connected to addr after the check above
+		c.routeMoved(slot, addr, cc.conn)
 	}
 	c.mu.Unlock()
 	return cc.conn
+}
+
+// learnsFrom reports whether a MOVED reply that prev sent for slot should route the slot to a node the client is
+// already connected to. Not with ReplicaOnly, where the slot map points to replicas, which get the writes too, so such
+// a MOVED is usually a replica naming its primary. And only while the slot is still routed through prev, for its
+// writes or its reads, so that a late reply doesn't replace a route that another redirect or a refresh has updated
+// since. c.mu must be held, at least for reading.
+func (c *clusterClient) learnsFrom(prev conn, slot uint16, mode RedirectMode) bool {
+	if mode != RedirectMove || slot == cmds.InitSlot || c.replicaOnly() {
+		return false
+	}
+	if c.wslots[slot] == prev {
+		return true
+	}
+	if c.rslots != nil && c.opt.SendToReplicas != nil {
+		for _, n := range c.rslots[slot] {
+			if n.conn == prev {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // routeMoved routes slot to cc, the primary at addr named by a MOVED reply, until the next topology refresh. When

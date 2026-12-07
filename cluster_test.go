@@ -13084,7 +13084,11 @@ func TestClusterFailoverScenarios(t *testing.T) {
 	defer ShouldNotLeak(SetupLeakDetection())
 	const (
 		reqTimeout = 300 * time.Millisecond
-		runFor     = 3 * time.Second // at least 0.8s after the last scenario settles, so that the late check has requests
+		// How long after the last step every command must succeed: the errors schedule a lazy refresh, which starts
+		// after a random delay of up to 1s in this small cluster, plus a margin for slow machines.
+		settle = time.Second + 300*time.Millisecond
+		// How long the requests go on after that, so that the late check has requests to check.
+		observe = 800 * time.Millisecond
 	)
 	promoted := []swShard{
 		{from: 0, to: 8191, nodes: []swNode{swPrimary(swAddr1)}},
@@ -13104,31 +13108,27 @@ func TestClusterFailoverScenarios(t *testing.T) {
 		do func(m *swCluster)
 	}
 	scenarios := []struct {
-		name    string
-		settled time.Duration // when the last step happens
-		steps   []step
-		moved   bool // the clients get MOVED replies
+		name  string
+		steps []step
+		moved bool // the clients get MOVED replies
 	}{
-		{name: "crash", settled: 500 * time.Millisecond, steps: []step{
+		{name: "crash", steps: []step{
 			{100 * time.Millisecond, func(m *swCluster) { m.setDown(swAddr2) }},
 			{300 * time.Millisecond, func(m *swCluster) { m.setTopology(swFailingOver) }},
 			{500 * time.Millisecond, func(m *swCluster) { m.setTopology(promoted) }},
 		}},
-		{name: "promotion held", settled: 900 * time.Millisecond, steps: []step{
+		{name: "promotion held", steps: []step{
 			{100 * time.Millisecond, func(m *swCluster) { m.setDown(swAddr2) }},
 			{150 * time.Millisecond, func(m *swCluster) { m.setTopology(swFailingOver) }},
 			{900 * time.Millisecond, func(m *swCluster) { m.setTopology(promoted) }},
 		}},
-		{name: "planned failover", settled: 100 * time.Millisecond, moved: true, steps: []step{
+		{name: "planned failover", moved: true, steps: []step{
 			{100 * time.Millisecond, func(m *swCluster) { m.setTopology(plannedOver) }},
 		}},
-		{name: "migration", settled: 100 * time.Millisecond, moved: true, steps: []step{
+		{name: "migration", moved: true, steps: []step{
 			{100 * time.Millisecond, func(m *swCluster) { m.setTopology(migrated) }},
 		}},
 	}
-	// How long after the last step every command must succeed: the errors schedule a lazy refresh, which starts
-	// after a random delay of up to 1s in this small cluster, plus a margin for slow machines.
-	const settle = time.Second + 300*time.Millisecond
 	affected := append(swKeysInSlots(15, 8292, 16383), swKeysInSlots(5, 8192, 8291)...) // 5 in the slots that migrate
 	healthy := swKeysInSlots(5, 0, 8191)
 	for _, sc := range scenarios {
@@ -13137,9 +13137,23 @@ func TestClusterFailoverScenarios(t *testing.T) {
 			m.redirect = true
 			client := newSWClient(t, m, ClusterOption{})
 			start := time.Now()
-			for _, st := range sc.steps {
-				tm := time.AfterFunc(st.at, func() { st.do(m) })
-				defer tm.Stop()
+			// The steps run in order from one goroutine, and the cluster counts as settled a fixed time after the last
+			// one is done, so that a stalled scheduler can neither reorder the steps nor shorten the settle time.
+			var settledAt atomic.Int64 // from start; 0 until the last step is done
+			go func() {
+				for _, st := range sc.steps {
+					time.Sleep(st.at - time.Since(start))
+					st.do(m)
+				}
+				settledAt.Store(int64(time.Since(start) + settle))
+			}()
+			settled := func(at time.Time) bool {
+				s := settledAt.Load()
+				return s > 0 && at.Sub(start) > time.Duration(s)
+			}
+			running := func() bool {
+				s := settledAt.Load()
+				return s == 0 || time.Since(start) < time.Duration(s)+observe
 			}
 			var (
 				mu          sync.Mutex
@@ -13151,8 +13165,8 @@ func TestClusterFailoverScenarios(t *testing.T) {
 				mu.Lock()
 				defer mu.Unlock()
 				key := what + ": " + err.Error()
-				if since := began.Sub(start); since > sc.settled+settle {
-					late = append(late, fmt.Sprintf("%s at +%v", key, since.Round(time.Millisecond)))
+				if settled(began) {
+					late = append(late, fmt.Sprintf("%s at +%v", key, began.Sub(start).Round(time.Millisecond)))
 				}
 				failures[key]++
 			}
@@ -13179,14 +13193,14 @@ func TestClusterFailoverScenarios(t *testing.T) {
 				go func(g int) {
 					defer wg.Done()
 					b := client.B()
-					for i := 0; time.Since(start) < runFor; i++ {
+					for i := 0; running(); i++ {
 						k := affected[(g+i)%len(affected)]
 						if i%7 == 6 {
 							k = healthy[(g+i)%len(healthy)]
 						}
 						ctx, cancel := context.WithTimeout(context.Background(), reqTimeout)
 						began := time.Now()
-						if began.Sub(start) > sc.settled+settle {
+						if settled(began) {
 							afterSettle.Add(1)
 						}
 						switch i % 5 {
@@ -13249,6 +13263,133 @@ func TestClusterClientMovedTwoHops(t *testing.T) {
 	}
 	if calls[0].Load() != 1 || calls[1].Load() != 1 || calls[2].Load() != 1 {
 		t.Fatalf("got calls %d/%d/%d, want one each", calls[0].Load(), calls[1].Load(), calls[2].Load())
+	}
+}
+
+// MOVED replies for many slots can name a node that the client has no connection to yet, all at once. The first
+// redirect connects to the node, and the others can find that connection only when they take the lock: they must
+// still route their slots to it. The race is narrow, so the test runs it 200 times.
+func TestClusterClientConcurrentMovedToNewNode(t *testing.T) {
+	const n = 64
+	b := cmds.NewBuilder(cmds.InitSlot)
+	var keys []string
+	seen := map[uint16]bool{}
+	for i := 0; len(keys) < n; i++ {
+		k := "key" + strconv.Itoa(i)
+		if cmd := b.Get().Key(k).Build(); cmd.Slot() <= 8192 && !seen[cmd.Slot()] { // slots of 127.0.0.1:0
+			seen[cmd.Slot()] = true
+			keys = append(keys, k)
+		}
+	}
+	for round := 0; round < 200; round++ {
+		release := make(chan struct{})
+		var arrived sync.WaitGroup
+		arrived.Add(n)
+		owner := &mockConn{DoFn: func(cmd Completed) ValkeyResult {
+			arrived.Done()
+			<-release // answer every command at once, so that their redirects race
+			return NewResult(strmsg('-', "MOVED "+strconv.Itoa(int(cmd.Slot()))+" 127.0.4.1:0"), nil)
+		}}
+		target := &mockConn{DoFn: func(cmd Completed) ValkeyResult { return NewResult(strmsg('+', "OK"), nil) }}
+		client := newMovedTestClient(t, map[string]*mockConn{"127.0.0.1:0": owner, "127.0.4.1:0": target}, false)
+		var wg sync.WaitGroup
+		errs := make(chan error, n)
+		for _, k := range keys {
+			wg.Add(1)
+			go func(k string) {
+				defer wg.Done()
+				if err := client.Do(context.Background(), client.B().Get().Key(k).Build()).Error(); err != nil {
+					errs <- err
+				}
+			}(k)
+		}
+		arrived.Wait()
+		close(release)
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			t.Fatalf("round %d: unexpected err %v", round, err)
+		}
+		for _, k := range keys {
+			if cmd := client.B().Get().Key(k).Build(); client._pick(cmd.Slot(), false) != target {
+				t.Fatalf("round %d: slot %d should route to the node named by MOVED", round, cmd.Slot())
+			}
+		}
+	}
+}
+
+// A command can get MOVED from the node that its slot was routed to when it was sent, after another command or a
+// refresh has routed the slot elsewhere. The client follows the late redirect, but keeps the newer route.
+func TestClusterClientLateMovedKeepsNewerRoute(t *testing.T) {
+	for _, reads := range []bool{false, true} {
+		name := "write route"
+		if reads {
+			name = "read route"
+		}
+		t.Run(name, func(t *testing.T) {
+			sent, reply := make(chan struct{}), make(chan struct{})
+			late := &mockConn{DoFn: func(cmd Completed) ValkeyResult {
+				close(sent)
+				<-reply
+				return NewResult(strmsg('-', "MOVED 5061 127.0.3.1:1"), nil) // what the node knew when it answered
+			}}
+			var namedCalls atomic.Int64
+			named := &mockConn{DoFn: func(cmd Completed) ValkeyResult {
+				namedCalls.Add(1)
+				return NewResult(strmsg('+', "OK"), nil)
+			}}
+			newer := &mockConn{DoFn: func(cmd Completed) ValkeyResult { return NewResult(strmsg('+', "OK"), nil) }}
+			from := "127.0.0.1:0" // the primary of slot 5061 or, when reads go to replicas, its replica
+			if reads {
+				from = "127.0.1.1:1"
+			}
+			client := newMovedTestClient(t, map[string]*mockConn{from: late, "127.0.3.1:1": named, "127.0.2.1:0": newer}, reads)
+			done := make(chan ValkeyResult, 1)
+			go func() { done <- client.Do(context.Background(), client.B().Get().Key("bar").Build()) }()
+			<-sent // the command is at the node; meanwhile another command routes the slot to a newer node
+			client.mu.Lock()
+			client.wslots[5061] = newer
+			if reads {
+				client.rslots[5061] = nodes{{Addr: "127.0.2.1:0", conn: newer}}
+			}
+			client.mu.Unlock()
+			close(reply)
+			if v, err := (<-done).ToString(); err != nil || v != "OK" {
+				t.Fatalf("unexpected %v %v", v, err)
+			}
+			if n := namedCalls.Load(); n != 1 {
+				t.Fatalf("the late redirect should still be followed, got %d calls to the node it names", n)
+			}
+			if client._pick(5061, false) != newer || (reads && client._pick(5061, true) != newer) {
+				t.Fatal("a late MOVED must not replace the newer route of the slot")
+			}
+		})
+	}
+}
+
+// After Close, a redirect installs no connection, which Close could no longer close. The command goes back to the
+// connection that sent the redirect, which fails with ErrClosing.
+func TestClusterClientRedirectAfterClose(t *testing.T) {
+	owner := &mockConn{}
+	conns := map[string]*mockConn{"127.0.0.1:0": owner}
+	client := newMovedTestClient(t, conns, false)
+	client.Close()
+	client.mu.Lock()
+	conns["127.0.0.1:0"] = &mockConn{DoOverride: owner.DoOverride} // what a reconnection to the address would get
+	client.mu.Unlock()
+	if cc := client.redirectOrNew("127.0.4.1:0", owner, 5061, RedirectMove); cc != owner {
+		t.Fatalf("MOVED to a new node: got %v, want the connection that sent the redirect", cc)
+	}
+	if cc := client.redirectOrNew("127.0.0.1:0", owner, 5061, RedirectMove); cc != owner {
+		t.Fatalf("MOVED to the same address: got %v, want the connection that sent the redirect", cc)
+	}
+	client.mu.RLock()
+	defer client.mu.RUnlock()
+	if _, ok := client.conns["127.0.4.1:0"]; ok || client.conns["127.0.0.1:0"].conn != owner {
+		t.Fatal("no connection may be installed after Close")
+	}
+	if client.wslots[5061] != owner {
+		t.Fatal("the route of the slot should stay as it was")
 	}
 }
 
