@@ -620,9 +620,9 @@ func (c *clusterClient) pick(ctx context.Context, slot uint16, toReplica bool) (
 func (c *clusterClient) redirectOrNew(addr string, prev conn, slot uint16, mode RedirectMode) conn {
 	c.mu.RLock()
 	cc := c.conns[addr]
-	// With ReplicaOnly the slot map points to replicas, not to the primary named by MOVED, so it is left to the
-	// regular refresh.
-	stale := !c.replicaOnly() && mode == RedirectMove && slot != cmds.InitSlot && cc.conn != nil && c.wslots[slot] != cc.conn
+	// With ReplicaOnly the slot map points to replicas, which get the writes too, so a MOVED that names a connected
+	// node is usually a replica naming its primary: the route is left to the topology refresh.
+	stale := !c.replicaOnly() && mode == RedirectMove && slot != cmds.InitSlot && cc.conn != nil && !c.routesTo(slot, cc.conn)
 	c.mu.RUnlock()
 	if cc.conn != nil && prev != cc.conn {
 		if stale {
@@ -665,8 +665,8 @@ func (c *clusterClient) redirectOrNew(addr string, prev conn, slot uint16, mode 
 }
 
 // routeMoved routes slot to cc, the primary at addr named by a MOVED reply, until the next topology refresh. When
-// reads are sent to replicas, they follow it too: the replicas of the slot's previous owner no longer serve the slot,
-// and those of the new owner are only known after the refresh. c.mu must be held.
+// reads are sent to replicas, they follow it too: the replicas known for the slot may no longer serve it, and those
+// of the node named by MOVED are only known after the refresh. c.mu must be held.
 func (c *clusterClient) routeMoved(slot uint16, addr string, cc conn) {
 	c.wslots[slot] = cc
 	if c.rslots != nil && c.opt.SendToReplicas != nil {
@@ -674,9 +674,21 @@ func (c *clusterClient) routeMoved(slot uint16, addr string, cc conn) {
 	}
 }
 
-// replicaOnly reports whether the client was configured with ReplicaOnly, so that its slot map points to replicas.
-// A client with SendToReplicas also has ReplicaOnly set in c.opt, to dial every connection with READONLY, but its slot
-// map points to primaries.
+// routesTo reports whether slot is already routed to cc as routeMoved routes it: its writes, and its reads when they
+// are sent to replicas. c.mu must be held, at least for reading.
+func (c *clusterClient) routesTo(slot uint16, cc conn) bool {
+	if c.wslots[slot] != cc {
+		return false
+	}
+	if c.rslots != nil && c.opt.SendToReplicas != nil {
+		return len(c.rslots[slot]) == 1 && c.rslots[slot][0].conn == cc
+	}
+	return true
+}
+
+// replicaOnly reports whether the client was configured with ReplicaOnly, so that wslots points to replicas. A client
+// with SendToReplicas has ReplicaOnly set in its copy of the options too, to dial every connection with READONLY, but
+// its wslots points to primaries.
 func (c *clusterClient) replicaOnly() bool {
 	return c.opt.ReplicaOnly && c.opt.SendToReplicas == nil
 }
@@ -1669,14 +1681,19 @@ retry:
 	if err == errConnExpired {
 		goto retry
 	}
-	if addr, mode := c.shouldRefreshRetry(err, ctx); c.retry && mode != RedirectNone {
-		if mode == RedirectMove && !c.replicaOnly() { // with ReplicaOnly the refresh updates the replica route, as before
-			c.redirectOrNew(addr, cc, subscribe.Slot(), mode) // so that the retry goes to the new owner of the slot
+	if addr, mode := c.shouldRefreshRetry(err, ctx); mode != RedirectNone {
+		// Route the slot to the node named by MOVED, so that the retry goes there, or the caller's next attempt when
+		// retries are disabled. With ReplicaOnly the slot map holds replicas; the refresh scheduled by
+		// shouldRefreshRetry updates them.
+		if mode == RedirectMove && !c.replicaOnly() {
+			c.redirectOrNew(addr, cc, subscribe.Slot(), mode)
 		}
-		shouldRetry := c.retryHandler.WaitOrSkipRetry(ctx, attempts, subscribe, err)
-		if shouldRetry {
-			attempts++
-			goto retry
+		if c.retry {
+			shouldRetry := c.retryHandler.WaitOrSkipRetry(ctx, attempts, subscribe, err)
+			if shouldRetry {
+				attempts++
+				goto retry
+			}
 		}
 	}
 ret:

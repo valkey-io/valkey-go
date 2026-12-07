@@ -507,7 +507,7 @@ client, err := valkey.NewClient(valkey.ClientOption{
     ClusterOption: valkey.ClusterOption{
         // Set this to periodically refresh the cluster topology.
         // Without it, newly added or removed replicas won't be picked up,
-        // because the topology is only refreshed on MOVED errors or connection closures.
+        // because the topology is otherwise only refreshed after MOVED replies, errors or closed connections.
         ShardsRefreshInterval: 10 * time.Second,
     },
 })
@@ -517,9 +517,11 @@ Note that scaling the number of replicas on an existing shard (e.g. via ElastiCa
 neither moves slots nor closes existing connections, so without `ShardsRefreshInterval`
 the client never discovers the new replicas and continues reading the old shard.
 
-A `MOVED` reply routes its slot to the node it names right away, until the next topology refresh. The refresh
-that the client schedules after a `MOVED` reply, an error or a closed connection starts after a random delay that
-spreads the refreshes of many clients: up to 1s, growing to 30s in clusters of 1000 nodes, or up to
+When the client follows a `MOVED` redirect, it also routes the slot to the node that the redirect names until the next
+topology refresh, so that the following commands for the slot go there directly. With `ReplicaOnly`, where the slot
+map holds replicas, a `MOVED` reply that names a node the client is already connected to leaves the route to the
+refresh. A refresh that is periodic or scheduled after a `MOVED` reply, an error or a closed connection starts after a
+random delay that spreads the refreshes of many clients: up to 1s, growing to 30s in clusters of 1000 nodes, or up to
 `ShardsRefreshInterval` when that is set and shorter.
 
 ```golang

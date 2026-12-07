@@ -327,8 +327,8 @@ type ClusterOption struct {
 	// ShardsRefreshInterval is the interval to scan the cluster topology.
 	// If the value is zero, refreshment will be disabled.
 	// Cluster topology cache refresh happens always in the background after a successful scan.
-	// When it is set, it also bounds the random delay before the topology refresh that the client schedules
-	// after a MOVED redirection, an error or a closed connection, which otherwise grows from 1s to 30s with the
+	// When it is set, it also caps the random delay before a periodic scan or one scheduled after a MOVED
+	// redirection, an error or a closed connection. Without the cap, that delay is up to 1s, growing to 30s with the
 	// size of the cluster.
 	ShardsRefreshInterval time.Duration
 
