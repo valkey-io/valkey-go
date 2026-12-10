@@ -399,6 +399,16 @@ func (r ValkeyResult) AsXRead() (v map[string][]XRangeEntry, err error) {
 	return
 }
 
+// AsXReadStreams delegates to ValkeyMessage.AsXReadStreams
+func (r ValkeyResult) AsXReadStreams() (v []XReadStream, err error) {
+	if r.err != nil {
+		err = r.err
+	} else {
+		v, err = r.val.AsXReadStreams()
+	}
+	return
+}
+
 // AsXRangeSlice delegates to ValkeyMessage.AsXRangeSlice
 func (r ValkeyResult) AsXRangeSlice() (v XRangeSlice, err error) {
 	if r.err != nil {
@@ -1058,6 +1068,65 @@ func (m *ValkeyMessage) AsXRead() (ret map[string][]XRangeEntry, err error) {
 			if ret[v.values()[0].string()], err = v.values()[1].AsXRange(); err != nil {
 				return nil, err
 			}
+		}
+		return ret, nil
+	}
+	typ := m.typ
+	return nil, fmt.Errorf("%w: valkey message type %s is not a map/array/set", errParse, typeNames[typ])
+}
+
+// XReadStream represents one stream and its entries from an XREAD/XREADGROUP response,
+// preserving the server's stream order and any repeated stream keys.
+type XReadStream struct {
+	Stream   string
+	Messages []XRangeEntry
+}
+
+// AsXReadStreams converts an XREAD/XREADGROUP response to []XReadStream,
+// preserving wire order and duplicate stream keys in both RESP2 and RESP3.
+func (m *ValkeyMessage) AsXReadStreams() (ret []XReadStream, err error) {
+	if err = m.Error(); err != nil {
+		return nil, err
+	}
+	if m.IsMap() {
+		vals := m.values()
+		if len(vals)%2 != 0 {
+			return nil, fmt.Errorf("got %d, wanted even", len(vals))
+		}
+		ret = make([]XReadStream, 0, len(vals)/2)
+		for i := 0; i < len(vals); i += 2 {
+			stream, err := vals[i].ToString()
+			if err != nil {
+				return nil, err
+			}
+			msgs, err := vals[i+1].AsXRange()
+			if err != nil {
+				return nil, err
+			}
+			ret = append(ret, XReadStream{Stream: stream, Messages: msgs})
+		}
+		return ret, nil
+	}
+	if m.IsArray() {
+		vals := m.values()
+		ret = make([]XReadStream, 0, len(vals))
+		for _, v := range vals {
+			if !v.IsArray() {
+				return nil, fmt.Errorf("%w: valkey message type %s is not an array", errParse, typeNames[v.typ])
+			}
+			pair := v.values()
+			if len(pair) != 2 {
+				return nil, fmt.Errorf("got %d, wanted 2", len(pair))
+			}
+			stream, err := pair[0].ToString()
+			if err != nil {
+				return nil, err
+			}
+			msgs, err := pair[1].AsXRange()
+			if err != nil {
+				return nil, err
+			}
+			ret = append(ret, XReadStream{Stream: stream, Messages: msgs})
 		}
 		return ret, nil
 	}

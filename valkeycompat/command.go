@@ -27,6 +27,7 @@
 package valkeycompat
 
 import (
+	"encoding"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -94,11 +95,27 @@ func (cmd *baseCmd[T]) RawResult() (any, error) {
 
 type Cmd struct {
 	baseCmd[any]
+	noScript bool
+}
+
+func isNoScriptErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrNoScript) {
+		return true
+	}
+	msg := strings.TrimPrefix(err.Error(), "ERR ")
+	code, _, _ := strings.Cut(msg, " ")
+	return code == "NOSCRIPT"
 }
 
 func (cmd *Cmd) from(res valkey.ValkeyResult) {
 	val, err := res.ToAny()
 	if err != nil {
+		if cmd.noScript && isNoScriptErr(err) {
+			err = ErrNoScript
+		}
 		cmd.err = err
 		return
 	}
@@ -108,6 +125,12 @@ func (cmd *Cmd) from(res valkey.ValkeyResult) {
 
 func newCmd(res valkey.ValkeyResult) *Cmd {
 	cmd := &Cmd{}
+	cmd.from(res)
+	return cmd
+}
+
+func newEvalShaCmd(res valkey.ValkeyResult) *Cmd {
+	cmd := &Cmd{noScript: true}
 	cmd.from(res)
 	return cmd
 }
@@ -448,6 +471,128 @@ func (cmd *StringCmd) Time() (time.Time, error) {
 
 func (cmd *StringCmd) String() string {
 	return cmd.val
+}
+
+// Scan parses the reply into val the way go-redis's StringCmd.Scan does. val must be a pointer to a
+// string, []byte, int, int8-int64, uint, uint8-uint64, float32, float64, bool, time.Time (RFC 3339),
+// time.Duration or net.IP, or implement encoding.BinaryUnmarshaler.
+func (cmd *StringCmd) Scan(val any) error {
+	if cmd.err != nil {
+		return cmd.err
+	}
+	return scanString(cmd.val, val)
+}
+
+func scanString(s string, v any) error {
+	switch v := v.(type) {
+	case nil:
+		return errors.New("valkey: Scan(nil)")
+	case *string:
+		*v = s
+		return nil
+	case *[]byte:
+		*v = []byte(s)
+		return nil
+	case *int:
+		var err error
+		*v, err = strconv.Atoi(s)
+		return err
+	case *int8:
+		n, err := strconv.ParseInt(s, 10, 8)
+		if err != nil {
+			return err
+		}
+		*v = int8(n)
+		return nil
+	case *int16:
+		n, err := strconv.ParseInt(s, 10, 16)
+		if err != nil {
+			return err
+		}
+		*v = int16(n)
+		return nil
+	case *int32:
+		n, err := strconv.ParseInt(s, 10, 32)
+		if err != nil {
+			return err
+		}
+		*v = int32(n)
+		return nil
+	case *int64:
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			return err
+		}
+		*v = n
+		return nil
+	case *uint:
+		n, err := strconv.ParseUint(s, 10, 0)
+		if err != nil {
+			return err
+		}
+		*v = uint(n)
+		return nil
+	case *uint8:
+		n, err := strconv.ParseUint(s, 10, 8)
+		if err != nil {
+			return err
+		}
+		*v = uint8(n)
+		return nil
+	case *uint16:
+		n, err := strconv.ParseUint(s, 10, 16)
+		if err != nil {
+			return err
+		}
+		*v = uint16(n)
+		return nil
+	case *uint32:
+		n, err := strconv.ParseUint(s, 10, 32)
+		if err != nil {
+			return err
+		}
+		*v = uint32(n)
+		return nil
+	case *uint64:
+		n, err := strconv.ParseUint(s, 10, 64)
+		if err != nil {
+			return err
+		}
+		*v = n
+		return nil
+	case *float32:
+		n, err := strconv.ParseFloat(s, 32)
+		if err != nil {
+			return err
+		}
+		*v = float32(n)
+		return nil
+	case *float64:
+		var err error
+		*v, err = strconv.ParseFloat(s, 64)
+		return err
+	case *bool:
+		*v = s == "1"
+		return nil
+	case *time.Time:
+		var err error
+		*v, err = time.Parse(time.RFC3339Nano, s)
+		return err
+	case *time.Duration:
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			return err
+		}
+		*v = time.Duration(n)
+		return nil
+	case encoding.BinaryUnmarshaler:
+		return v.UnmarshalBinary([]byte(s))
+	case *net.IP:
+		*v = net.IP(s)
+		return nil
+	default:
+		return fmt.Errorf("valkey: can't unmarshal %T (consider implementing BinaryUnmarshaler)", v)
+	}
 }
 
 type BoolCmd struct {
@@ -1111,20 +1256,21 @@ type XStreamSliceCmd struct {
 }
 
 func (cmd *XStreamSliceCmd) from(res valkey.ValkeyResult) {
-	streams, err := res.AsXRead()
+	streams, err := res.AsXReadStreams()
 	if err != nil {
 		cmd.SetErr(err)
 		return
 	}
 	val := make([]XStream, 0, len(streams))
-	for name, messages := range streams {
-		msgs := make([]XMessage, 0, len(messages))
-		for _, r := range messages {
+	for _, stream := range streams {
+		msgs := make([]XMessage, 0, len(stream.Messages))
+		for _, r := range stream.Messages {
 			msgs = append(msgs, newXMessage(r))
 		}
-		val = append(val, XStream{Stream: name, Messages: msgs})
+		val = append(val, XStream{Stream: stream.Stream, Messages: msgs})
 	}
 	cmd.SetVal(val)
+	cmd.setIsCacheHit(res.IsCacheHit())
 }
 
 func newXStreamSliceCmd(res valkey.ValkeyResult) *XStreamSliceCmd {
@@ -1338,6 +1484,77 @@ func (cmd *XAutoClaimCmd) Result() (messages []XMessage, start string, err error
 	return cmd.val, cmd.start, cmd.err
 }
 
+// XAutoClaimWithDeletedCmd is the result of XAutoClaimWithDeleted: the claimed messages, the next start ID and the
+// IDs of entries that were in the pending list but no longer exist in the stream.
+type XAutoClaimWithDeletedCmd struct {
+	err        error
+	start      string
+	val        []XMessage
+	deletedIDs []string
+}
+
+func (cmd *XAutoClaimWithDeletedCmd) from(res valkey.ValkeyResult) {
+	arr, err := res.ToArray()
+	if err != nil {
+		cmd.SetErr(err)
+		return
+	}
+	if len(arr) < 2 {
+		cmd.SetErr(fmt.Errorf("got %d, wanted 2 or 3", len(arr)))
+		return
+	}
+	start, err := arr[0].ToString()
+	if err != nil {
+		cmd.SetErr(err)
+		return
+	}
+	ranges, err := arr[1].AsXRange()
+	if err != nil {
+		cmd.SetErr(err)
+		return
+	}
+	val := make([]XMessage, 0, len(ranges))
+	for _, r := range ranges {
+		val = append(val, newXMessage(r))
+	}
+	var deleted []string
+	if len(arr) > 2 { // the deleted IDs are part of the reply since Redis 7.0
+		if deleted, err = arr[2].AsStrSlice(); err != nil {
+			cmd.SetErr(err)
+			return
+		}
+	}
+	cmd.val, cmd.start, cmd.deletedIDs = val, start, deleted
+}
+
+func newXAutoClaimWithDeletedCmd(res valkey.ValkeyResult) *XAutoClaimWithDeletedCmd {
+	cmd := &XAutoClaimWithDeletedCmd{}
+	cmd.from(res)
+	return cmd
+}
+
+func (cmd *XAutoClaimWithDeletedCmd) SetVal(val []XMessage, start string, deletedIDs []string) {
+	cmd.val = val
+	cmd.start = start
+	cmd.deletedIDs = deletedIDs
+}
+
+func (cmd *XAutoClaimWithDeletedCmd) SetErr(err error) {
+	cmd.err = err
+}
+
+func (cmd *XAutoClaimWithDeletedCmd) Val() (messages []XMessage, start string, deletedIDs []string) {
+	return cmd.val, cmd.start, cmd.deletedIDs
+}
+
+func (cmd *XAutoClaimWithDeletedCmd) Err() error {
+	return cmd.err
+}
+
+func (cmd *XAutoClaimWithDeletedCmd) Result() (messages []XMessage, start string, deletedIDs []string, err error) {
+	return cmd.val, cmd.start, cmd.deletedIDs, cmd.err
+}
+
 type XAutoClaimJustIDCmd struct {
 	err   error
 	start string
@@ -1400,7 +1617,8 @@ type XInfoGroup struct {
 	Consumers       int64
 	Pending         int64
 	EntriesRead     int64
-	Lag             int64
+	// Lag is the number of entries not yet delivered to the group, or -1 when the server cannot determine it.
+	Lag int64
 }
 
 type XInfoGroupsCmd struct {
@@ -1434,7 +1652,12 @@ func (cmd *XInfoGroupsCmd) from(res valkey.ValkeyResult) {
 			group.EntriesRead, _ = attr.AsInt64()
 		}
 		if attr, ok := info["lag"]; ok {
-			group.Lag, _ = attr.AsInt64()
+			// The server replies nil when it cannot work out the lag; report -1 then, as go-redis does.
+			if attr.IsNil() {
+				group.Lag = -1
+			} else {
+				group.Lag, _ = attr.AsInt64()
+			}
 		}
 		if attr, ok := info["last-delivered-id"]; ok {
 			group.LastDeliveredID, _ = attr.ToString()
@@ -2377,10 +2600,128 @@ type Sort struct {
 // SetArgs provides arguments for the SetArgs function.
 type SetArgs struct {
 	ExpireAt time.Time
-	Mode     string
-	TTL      time.Duration
-	Get      bool
-	KeepTTL  bool
+	// Mode can be "NX", "XX", "IFEQ", "IFNE" or empty.
+	Mode string
+	TTL  time.Duration
+	Get  bool
+	// MatchValue is compared with the current value when Mode is "IFEQ" or "IFNE".
+	MatchValue any
+	KeepTTL    bool
+}
+
+// DelExArgs provides arguments for the DelExArgs function.
+type DelExArgs struct {
+	// Mode can be "IFEQ", "IFNE", "IFDEQ", or "IFDNE".
+	Mode string
+	// MatchValue is used with IFEQ/IFNE modes for compare-and-delete operations.
+	MatchValue any
+	// MatchDigest is used with IFDEQ/IFDNE modes for digest-based compare-and-delete.
+	MatchDigest uint64
+}
+
+// IncrEXIntArgs are the arguments to IncrEXInt.
+type IncrEXIntArgs struct {
+	By    int64
+	HasBy bool
+
+	LBound, UBound       int64
+	HasLBound, HasUBound bool
+
+	Saturate   bool
+	Expiration *ExpirationOption
+	ENX        bool
+}
+
+// IncrEXFloatArgs are the arguments to IncrEXFloat.
+type IncrEXFloatArgs struct {
+	By float64
+
+	LBound, UBound       float64
+	HasLBound, HasUBound bool
+
+	Saturate   bool
+	Expiration *ExpirationOption
+	ENX        bool
+}
+
+// IncrEXIntResult is the reply of an INCREX command issued via IncrEXInt.
+type IncrEXIntResult struct {
+	Value            int64
+	AppliedIncrement int64
+}
+
+type IncrEXIntCmd struct {
+	baseCmd[IncrEXIntResult]
+}
+
+func (cmd *IncrEXIntCmd) from(res valkey.ValkeyResult) {
+	arr, err := res.ToArray()
+	if err != nil {
+		cmd.SetErr(err)
+		return
+	}
+	if len(arr) != 2 {
+		cmd.SetErr(fmt.Errorf("valkey: unexpected INCREX reply length %d", len(arr)))
+		return
+	}
+	val, err := arr[0].AsInt64()
+	if err != nil {
+		cmd.SetErr(err)
+		return
+	}
+	applied, err := arr[1].AsInt64()
+	if err != nil {
+		cmd.SetErr(err)
+		return
+	}
+	cmd.SetVal(IncrEXIntResult{Value: val, AppliedIncrement: applied})
+	cmd.setIsCacheHit(res.IsCacheHit())
+}
+
+func newIncrEXIntCmd(res valkey.ValkeyResult) *IncrEXIntCmd {
+	cmd := &IncrEXIntCmd{}
+	cmd.from(res)
+	return cmd
+}
+
+// IncrEXFloatResult is the reply of an INCREX command issued via IncrEXFloat.
+type IncrEXFloatResult struct {
+	Value            float64
+	AppliedIncrement float64
+}
+
+type IncrEXFloatCmd struct {
+	baseCmd[IncrEXFloatResult]
+}
+
+func (cmd *IncrEXFloatCmd) from(res valkey.ValkeyResult) {
+	arr, err := res.ToArray()
+	if err != nil {
+		cmd.SetErr(err)
+		return
+	}
+	if len(arr) != 2 {
+		cmd.SetErr(fmt.Errorf("valkey: unexpected INCREX reply length %d", len(arr)))
+		return
+	}
+	val, err := arr[0].AsFloat64()
+	if err != nil {
+		cmd.SetErr(err)
+		return
+	}
+	applied, err := arr[1].AsFloat64()
+	if err != nil {
+		cmd.SetErr(err)
+		return
+	}
+	cmd.SetVal(IncrEXFloatResult{Value: val, AppliedIncrement: applied})
+	cmd.setIsCacheHit(res.IsCacheHit())
+}
+
+func newIncrEXFloatCmd(res valkey.ValkeyResult) *IncrEXFloatCmd {
+	cmd := &IncrEXFloatCmd{}
+	cmd.from(res)
+	return cmd
 }
 
 // SetCondition is the condition for MSetEX
@@ -2472,9 +2813,11 @@ type XCfgSetArgs struct {
 }
 
 type XReadArgs struct {
-	Streams []string // list of streams
+	Streams []string // list of streams (and IDs when ID is empty)
 	Count   int64
 	Block   time.Duration
+	// ID, when non-empty, is sent as the starting entry ID for every stream in Streams.
+	ID string
 }
 
 type XReadGroupArgs struct {
