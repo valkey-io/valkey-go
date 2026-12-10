@@ -1502,6 +1502,54 @@ func TestSingleClientLoadingRetry(t *testing.T) {
 	})
 }
 
+func testDoMultiConnLifetimeLeadingMulti(t *testing.T, client Client, conn *mockConn) {
+	t.Helper()
+
+	b := client.B()
+	commands := []Completed{b.Multi().Build(), b.Set().Key("a").Value("1").Build(), b.Exec().Build()}
+	replies := []ValkeyResult{
+		NewResult(strmsg('+', "OK"), nil),
+		NewResult(strmsg('+', "QUEUED"), nil),
+		NewResult(slicemsg('*', []ValkeyMessage{strmsg('+', "OK")}), nil),
+	}
+	const expiresAt, replayAt = 1, 0
+	assertDoMultiConnLifetimeReplay(t, client, conn, commands, replies, expiresAt, replayAt)
+}
+
+func assertDoMultiConnLifetimeReplay(t *testing.T, client Client, conn *mockConn, commands []Completed, replies []ValkeyResult, expiresAt, replayAt int) {
+	t.Helper()
+
+	firstAttempt := append([]ValkeyResult(nil), replies...)
+	expired := firstAttempt[expiresAt:]
+	for i := range expired {
+		expired[i] = NewErrorResult(errConnExpired)
+	}
+	batchCommands := func(multi []Completed) []string {
+		batch := make([]string, len(multi))
+		for i, cmd := range multi {
+			batch[i] = strings.Join(cmd.Commands(), " ")
+		}
+		return batch
+	}
+	initialBatch := batchCommands(commands)
+	var batches [][]string
+	conn.DoMultiFn = func(multi ...Completed) *valkeyresults {
+		batches = append(batches, batchCommands(multi))
+		if len(batches) == 1 {
+			return &valkeyresults{s: firstAttempt}
+		}
+		return &valkeyresults{s: replies[len(replies)-len(multi):]}
+	}
+
+	resps := client.DoMulti(t.Context(), commands...)
+	if want := [][]string{initialBatch, initialBatch[replayAt:]}; !reflect.DeepEqual(batches, want) {
+		t.Fatalf("batches = %v, want %v", batches, want)
+	}
+	if !reflect.DeepEqual(resps, replies) {
+		t.Fatalf("replies = %v, want %v", resps, replies)
+	}
+}
+
 func TestSingleClientConnLifetime(t *testing.T) {
 	defer ShouldNotLeak(SetupLeakDetection())
 
@@ -1574,6 +1622,53 @@ func TestSingleClientConnLifetime(t *testing.T) {
 				t.Fatalf("unexpected response %v %v", v, err)
 			}
 		}
+	})
+
+	t.Run("DoMulti ConnLifetime with leading MULTI", func(t *testing.T) {
+		t.Parallel()
+		client, m := setup()
+		t.Cleanup(client.Close)
+		testDoMultiConnLifetimeLeadingMulti(t, client, m)
+	})
+
+	for _, end := range []struct {
+		command string
+		reply   ValkeyResult
+	}{
+		{command: "DISCARD", reply: NewResult(strmsg('+', "OK"), nil)},
+		{command: "RESET", reply: NewResult(strmsg('+', "RESET"), nil)},
+		{command: "exec", reply: NewResult(slicemsg('*', []ValkeyMessage{strmsg('+', "OK")}), nil)},
+	} {
+		t.Run("DoMulti ConnLifetime after leading MULTI and "+end.command, func(t *testing.T) {
+			t.Parallel()
+			client, m := setup()
+			t.Cleanup(client.Close)
+
+			b := client.B()
+			commands := []Completed{b.Multi().Build(), b.Set().Key("a").Value("1").Build(),
+				b.Arbitrary(end.command).Build(), b.Incr().Key("a").Build(), b.Ping().Build()}
+			replies := []ValkeyResult{
+				NewResult(strmsg('+', "OK"), nil), NewResult(strmsg('+', "QUEUED"), nil), end.reply,
+				{val: ValkeyMessage{typ: ':', intlen: 1}}, NewResult(strmsg('+', "PONG"), nil),
+			}
+			const pingIndex = 4
+			assertDoMultiConnLifetimeReplay(t, client, m, commands, replies, pingIndex, pingIndex)
+		})
+	}
+
+	t.Run("DoMulti ConnLifetime after rejected MULTI", func(t *testing.T) {
+		t.Parallel()
+		client, m := setup()
+		t.Cleanup(client.Close)
+
+		b := client.B()
+		commands := []Completed{b.Multi().Build(), b.Incr().Key("a").Build(), b.Ping().Build()}
+		replies := []ValkeyResult{
+			NewResult(strmsg('-', "NOPERM this user has no permissions to run the 'multi' command"), nil),
+			{val: ValkeyMessage{typ: ':', intlen: 1}}, NewResult(strmsg('+', "PONG"), nil),
+		}
+		const pingIndex = 2
+		assertDoMultiConnLifetimeReplay(t, client, m, commands, replies, pingIndex, pingIndex)
 	})
 
 	t.Run("DoMulti ConnLifetime Transaction Block", func(t *testing.T) {
