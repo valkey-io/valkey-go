@@ -207,25 +207,27 @@ Server-assisted client-side caching can dramatically boost latencies and through
 
 ![Reads per second and stale reads through the client-side caches of valkey-go, go-redis and GLIDE](https://raw.githubusercontent.com/mnalawade-10/valkey-go-gcp/f41f7192f6839dd1d8bce2e41156afc6a187dd35/charts/cache_clients.png)
 
-**`DoCache` against `Do` at fixed hit rates:** reads of 100-byte values on a single server, with a set share of them going to 1,000 hot keys and the rest to keys that don't exist.
+**`DoCache` against `Do` at fixed hit rates:** reads of 100-byte values on a single server, with a set share of them going to 1,000 hot keys and the rest to keys that don't exist. Before each run, the server was emptied with `FLUSHALL` and the keys were loaded again.
 
 | Hits | In flight | `Do`: requests per second | `DoCache`: requests per second | `Do`: p99 | `DoCache`: p99 |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| 50% | 1 | 15k | 18k | 0.10 ms | 0.17 ms |
-| 50% | 10 | 74k | 88k | 0.25 ms | 0.38 ms |
-| 50% | 100 | 348k | 191k | 0.54 ms | 1.71 ms |
-| 90% | 1 | 16k | 77k | 0.10 ms | 0.14 ms |
-| 90% | 10 | 74k | 409k | 0.25 ms | 0.30 ms |
-| 90% | 100 | 346k | 916k | 0.54 ms | 1.43 ms |
-| 99% | 1 | 16k | 471k | 0.10 ms | 0.09 ms |
-| 99% | 10 | 74k | 2,161k | 0.25 ms | 0.12 ms |
-| 99% | 100 | 347k | 3,193k | 0.56 ms | 0.44 ms |
+| 50% | 1 | 15k | 15k | 0.14 ms | 0.31 ms |
+| 50% | 10 | 72k | 107k | 0.28 ms | 0.35 ms |
+| 50% | 100 | 329k | 310k | 0.61 ms | 1.22 ms |
+| 90% | 1 | 15k | 68k | 0.14 ms | 0.20 ms |
+| 90% | 10 | 72k | 481k | 0.28 ms | 0.26 ms |
+| 90% | 100 | 333k | 1,201k | 0.60 ms | 1.32 ms |
+| 99% | 1 | 15k | 342k | 0.15 ms | 0.09 ms |
+| 99% | 10 | 71k | 2,163k | 0.29 ms | 0.12 ms |
+| 99% | 100 | 331k | 3,315k | 0.60 ms | 0.45 ms |
 
-![Requests per second of valkey-go's DoCache against Do at 50%, 90% and 99% cache hits](https://raw.githubusercontent.com/mnalawade-10/valkey-go-gcp/f41f7192f6839dd1d8bce2e41156afc6a187dd35/charts/cache_hit_rates.png)
+![Requests per second of valkey-go's DoCache against Do at 50%, 90% and 99% cache hits](https://raw.githubusercontent.com/mnalawade-10/valkey-go-gcp/450569e1885c40205ffa04b41c7f504767f46fda/charts/cache_hit_rates.png)
 
-At 90% and 99% hits, `DoCache` served 2.6 to 30 times the requests of `Do`. A miss costs more than a plain read, because the server starts tracking the key and the client stores the entry: at 50% hits with 100 requests in flight, `DoCache` served 45% fewer requests, and its p99 was higher at 50% and 90% hits.
+At 90% and 99% hits, `DoCache` served 3.6 to 30 times the requests of `Do`. At 50% hits, it served about as many with 1 request in flight, 49% more with 10 and 6% fewer with 100, and its p99 was higher. A miss costs more than a plain read: valkey-go sends it as `CLIENT CACHING YES`, `MULTI`, `PTTL`, `GET` and `EXEC`, and the server starts tracking the key.
 
-Measured in the same run, on the same machine and with the same client versions as the benchmark comparison above; go-redis's client-side cache is experimental in v9.23.0. Benchmark source code and raw results: https://github.com/mnalawade-10/valkey-go-gcp/tree/go-client-benchmark
+The server tracks up to 1,000,000 keys by default (`tracking-table-max-keys`). Past that, it evicts tracked keys and sends invalidations for them, which makes each miss cost more: without the `FLUSHALL`, the misses filled the table during the first `DoCache` run, and at 50% hits with 100 in flight, `DoCache` served 175k requests per second instead of 310k.
+
+The hit-rate rows were measured on Dec 11, 2026, on the same machine and with the same client versions; the rest was measured in the same run as the benchmark comparison above. go-redis's client-side cache is experimental in v9.23.0. Benchmark source code and raw results: https://github.com/mnalawade-10/valkey-go-gcp/tree/go-client-benchmark
 
 ### Client-Side Caching Helpers
 
