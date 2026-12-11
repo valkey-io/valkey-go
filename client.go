@@ -107,10 +107,9 @@ retry:
 				}
 				break
 			}
-			// if no error, then check if transaction block
-			if isMulti(multi[i]) && (i > 0 || resp.Error() == nil) {
+			if isMulti(multi[i]) && resp.Error() == nil {
 				txIdx = i
-			} else if isExec(multi[i]) || (txIdx == 0 && endsLeadingTransaction(multi[i], resp)) {
+			} else if txIdx >= 0 && endsTransaction(multi[i], resp) {
 				txIdx = -1
 			}
 		}
