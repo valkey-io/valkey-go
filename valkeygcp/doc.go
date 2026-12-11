@@ -18,6 +18,19 @@
 //     value or your own source. Secret Manager and your own source are re-read regularly, so
 //     a rotated token reaches live connections.
 //
+// Two more Options are about replica reads:
+//   - WithZoneAwareReads sends the reads of a cluster to replicas in the caller's zone
+//     first, using DetectCurrentGCPZone.
+//   - WithReadYourWrites keeps the reads of a hash slot on the primary for a while after the
+//     client writes to it.
+//
+// NewClient also retries Memorystore's IAM backend errors (ERR_IAM_EXHAUSTED, ERR_IAM_OTHER)
+// while it connects, and after such an error makes new connections wait before dialing.
+//
+// Memorystore blocks the commands that change the server configuration, persistence or
+// lifecycle, such as CONFIG SET, BGSAVE and SHUTDOWN, and answers them with NOPERM;
+// valkey.IsValkeyNoPerm recognizes that reply.
+//
 // ResolveClientOption returns the same valkey.ClientOption without connecting, for
 // valkey.NewClient or other valkey-go modules such as valkeyotel.
 package valkeygcp
