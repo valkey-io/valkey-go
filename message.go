@@ -1,13 +1,13 @@
 package valkey
 
 import (
-	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -39,6 +39,14 @@ func IsParseErr(err error) bool {
 func IsValkeyBusyGroup(err error) bool {
 	if ret, yes := IsValkeyErr(err); yes {
 		return ret.IsBusyGroup()
+	}
+	return false
+}
+
+// IsValkeyNoPerm checks if it is a valkey NOPERM message.
+func IsValkeyNoPerm(err error) bool {
+	if ret, yes := IsValkeyErr(err); yes {
+		return ret.IsNoPerm()
 	}
 	return false
 }
@@ -128,6 +136,13 @@ func (r *ValkeyError) IsNoScript() bool {
 // IsBusyGroup checks if it is a valkey BUSYGROUP message.
 func (r *ValkeyError) IsBusyGroup() bool {
 	return strings.HasPrefix(r.string(), "BUSYGROUP")
+}
+
+// IsNoPerm checks if it is a valkey NOPERM message: the ACL user may not run the command, or
+// access one of its keys or channels. Managed services such as Memorystore for Valkey also
+// reply with it to the commands they block, such as CONFIG SET or BGSAVE.
+func (r *ValkeyError) IsNoPerm() bool {
+	return strings.HasPrefix(r.string(), "NOPERM")
 }
 
 // NewResult returns a ValkeyResult with the provided ValkeyMessage and error. This is mostly useful for implementing
@@ -623,8 +638,9 @@ func (m *ValkeyMessage) cachesize() int {
 	switch m.typ {
 	case typeInteger, typeNull, typeBool:
 	case typeArray, typeMap, typeSet:
-		for _, val := range m.values() {
-			n += val.cachesize()
+		values := m.values()
+		for i := range values {
+			n += values[i].cachesize()
 		}
 	default:
 		n += len(m.string())
@@ -632,24 +648,23 @@ func (m *ValkeyMessage) cachesize() int {
 	return n
 }
 
-func (m *ValkeyMessage) serialize(o *bytes.Buffer) {
-	var buf [8]byte // TODO: can we use VarInt instead of fixed 8 bytes for length?
-	o.WriteByte(m.typ)
+func (m *ValkeyMessage) serialize(o []byte) []byte {
+	// TODO: can we use VarInt instead of fixed 8 bytes for length?
+	o = append(o, m.typ)
 	switch m.typ {
 	case typeInteger, typeNull, typeBool:
-		binary.BigEndian.PutUint64(buf[:], uint64(m.intlen))
-		o.Write(buf[:])
+		o = binary.BigEndian.AppendUint64(o, uint64(m.intlen))
 	case typeArray, typeMap, typeSet:
-		binary.BigEndian.PutUint64(buf[:], uint64(len(m.values())))
-		o.Write(buf[:])
-		for _, val := range m.values() {
-			val.serialize(o)
+		values := m.values()
+		o = binary.BigEndian.AppendUint64(o, uint64(len(values)))
+		for i := range values {
+			o = values[i].serialize(o)
 		}
 	default:
-		binary.BigEndian.PutUint64(buf[:], uint64(len(m.string())))
-		o.Write(buf[:])
-		o.WriteString(m.string())
+		o = binary.BigEndian.AppendUint64(o, uint64(len(m.string())))
+		o = append(o, m.string()...)
 	}
+	return o
 }
 
 var ErrCacheUnmarshal = errors.New("cache unmarshal error")
@@ -692,13 +707,8 @@ func (m *ValkeyMessage) CacheSize() int {
 // If the provided buffer is nil, CacheMarshal will allocate one.
 // Note that an output format is not compatible with different client versions.
 func (m *ValkeyMessage) CacheMarshal(buf []byte) []byte {
-	if buf == nil {
-		buf = make([]byte, 0, m.CacheSize())
-	}
-	o := bytes.NewBuffer(buf)
-	o.Write(m.ttl[:7])
-	m.serialize(o)
-	return o.Bytes()
+	buf = slices.Grow(buf, m.CacheSize())
+	return m.serialize(append(buf, m.ttl[:7]...))
 }
 
 // CacheUnmarshalView construct the ValkeyMessage from the buffer produced by CacheMarshal.
