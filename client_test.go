@@ -1667,6 +1667,22 @@ func TestSingleClientConnLifetime(t *testing.T) {
 		})
 	}
 
+	t.Run("DoMulti ConnLifetime after QUIT with extra args", func(t *testing.T) {
+		t.Parallel()
+		client, m := setup()
+		t.Cleanup(client.Close)
+
+		b := client.B()
+		commands := []Completed{b.Multi().Build(), b.Set().Key("a").Value("1").Build(),
+			b.Arbitrary("QUIT", "extra").Build(), b.Incr().Key("a").Build()}
+		replies := []ValkeyResult{
+			NewResult(strmsg('+', "OK"), nil), NewResult(strmsg('+', "QUEUED"), nil),
+			NewResult(strmsg('+', "OK"), nil), {val: ValkeyMessage{typ: ':', intlen: 1}},
+		}
+		const incrIndex = 3
+		assertDoMultiConnLifetimeReplay(t, client, m, commands, replies, incrIndex, incrIndex)
+	})
+
 	for _, tc := range []struct {
 		name     string
 		prefixed bool

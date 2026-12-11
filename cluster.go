@@ -1011,8 +1011,10 @@ func endsTransaction(cmd Completed, resp ValkeyResult) bool {
 	case "EXEC":
 		// Valkey also aborts the transaction when EXEC has the wrong arity.
 		return true
-	case "DISCARD", "RESET", "QUIT":
+	case "DISCARD", "RESET":
 		return len(args) == 1 && resp.Error() == nil
+	case "QUIT":
+		return resp.Error() == nil
 	default:
 		return false
 	}
