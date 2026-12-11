@@ -13306,15 +13306,16 @@ var (
 )
 
 // swCluster serves CLUSTER SHARDS from a topology that tests change, and answers other commands with the
-// address of the node that served them, or with MOVED when redirect is set and that node is not the primary
-// of the command's slot.
+// address of the node that served them, or with MOVED/CLUSTERDOWN when redirect is set and that node is not the
+// online primary of the command's slot.
 type swCluster struct {
 	topology  ValkeyResult
 	shards    []swShard
 	refreshes int             // CLUSTER SHARDS received
 	down      map[string]bool // commands to these nodes fail as if their connection could not be dialed
 	moved     int             // MOVED replies sent
-	redirect  bool            // when set, a node answers commands for the slots of another primary with MOVED
+	unserved  int             // commands sent to a live node for a slot with no online primary
+	redirect  bool            // when set, a node answers commands for slots it does not own with MOVED or CLUSTERDOWN
 	mu        sync.Mutex
 }
 
@@ -13346,6 +13347,12 @@ func (m *swCluster) movedCount() int {
 	return m.moved
 }
 
+func (m *swCluster) unservedCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.unserved
+}
+
 // swPrimaryOf returns the address of the online primary of slot in shards, or "".
 func swPrimaryOf(shards []swShard, slot uint16) string {
 	for _, s := range shards {
@@ -13375,7 +13382,11 @@ func (m *swCluster) do(addr string, cmd Completed) ValkeyResult {
 			return NewErrorResult(&net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connect: connection refused")})
 		}
 		if m.redirect && cmd.Slot() != cmds.InitSlot {
-			if owner := swPrimaryOf(m.shards, cmd.Slot()); owner != "" && owner != addr {
+			switch owner := swPrimaryOf(m.shards, cmd.Slot()); {
+			case owner == "":
+				m.unserved++
+				return NewResult(strmsg(typeSimpleErr, "CLUSTERDOWN Hash slot not served"), nil)
+			case owner != addr:
 				m.moved++
 				return NewResult(strmsg(typeSimpleErr, "MOVED "+strconv.Itoa(int(cmd.Slot()))+" "+owner), nil)
 			}
@@ -13438,6 +13449,7 @@ func TestClusterRefreshStartDelayShardsRefreshInterval(t *testing.T) {
 		{nodes: 6, bound: time.Second},
 		{nodes: 6, interval: 100 * time.Millisecond, bound: 100 * time.Millisecond},
 		{nodes: 6, interval: 10 * time.Second, bound: time.Second},
+		{nodes: 225, interval: 3 * time.Second, bound: 3 * time.Second},
 		{nodes: 1000, bound: 30 * time.Second},
 		{nodes: 1000, interval: 2 * time.Second, bound: 2 * time.Second},
 	} {
@@ -13491,9 +13503,9 @@ func TestClusterPeriodicRefreshFollowsInterval(t *testing.T) {
 
 // TestClusterFailoverScenarios runs Do, DoMulti, DoCache and DoMultiCache from concurrent goroutines through a
 // crash, a crash with the promotion held, a planned failover and a slot migration. It checks that no command
-// outlives its context, that the only errors are dial errors, ErrNoSlot and timeouts, that the planned failover and
-// the migration send MOVED replies, and that the commands sent after the cluster settles succeed. While a shard has
-// no primary, requests for its slots fail with ErrNoSlot, or time out while they wait for a pending refresh.
+// outlives its context, that the only errors are dial errors, ErrNoSlot and timeouts, that no command for a slot
+// without an online primary reaches a live node, that the planned failover and the migration send MOVED replies,
+// and that the commands sent after the cluster settles succeed.
 func TestClusterFailoverScenarios(t *testing.T) {
 	defer ShouldNotLeak(SetupLeakDetection())
 	const (
@@ -13645,6 +13657,9 @@ func TestClusterFailoverScenarios(t *testing.T) {
 			if sc.moved && m.movedCount() == 0 {
 				t.Error("no MOVED reply, so nothing checked that the clients follow and learn from them")
 			}
+			if n := m.unservedCount(); n != 0 {
+				t.Errorf("sent %d commands to a live node for a slot without an online primary", n)
+			}
 			t.Logf("%d refreshes, %d MOVED replies, failures %v", m.refreshCount(), m.movedCount(), failures)
 		})
 	}
@@ -13697,29 +13712,78 @@ func TestClusterClientConcurrentMovedToNewNode(t *testing.T) {
 	}
 	for round := 0; round < 200; round++ {
 		release := make(chan struct{})
-		var arrived sync.WaitGroup
-		arrived.Add(n)
+		arrived := make(chan struct{}, n)
 		owner := &mockConn{DoFn: func(cmd Completed) ValkeyResult {
-			arrived.Done()
+			select {
+			case arrived <- struct{}{}:
+			default:
+			}
 			<-release // answer every command at once, so that their redirects race
 			return NewResult(strmsg('-', "MOVED "+strconv.Itoa(int(cmd.Slot()))+" 127.0.4.1:0"), nil)
 		}}
 		target := &mockConn{DoFn: func(cmd Completed) ValkeyResult { return NewResult(strmsg('+', "OK"), nil) }}
 		client := newMovedTestClient(t, map[string]*mockConn{"127.0.0.1:0": owner, "127.0.4.1:0": target}, false)
+		ctx, cancel := context.WithCancel(context.Background())
 		var wg sync.WaitGroup
 		errs := make(chan error, n)
 		for _, k := range keys {
 			wg.Add(1)
 			go func(k string) {
 				defer wg.Done()
-				if err := client.Do(context.Background(), client.B().Get().Key(k).Build()).Error(); err != nil {
+				if err := client.Do(ctx, client.B().Get().Key(k).Build()).Error(); err != nil {
 					errs <- err
 				}
 			}(k)
 		}
-		arrived.Wait()
+		abort := func() {
+			cancel()
+			close(release)
+			client.Close()
+			done := make(chan struct{})
+			go func() {
+				wg.Wait()
+				close(done)
+			}()
+			wait := time.NewTimer(time.Second)
+			select {
+			case <-done:
+				wait.Stop()
+			case <-wait.C:
+			}
+		}
+		timer := time.NewTimer(10 * time.Second)
+		for i := 0; i < n; {
+			select {
+			case <-arrived:
+				i++
+			case err := <-errs:
+				timer.Stop()
+				abort()
+				t.Fatalf("round %d: unexpected err %v", round, err)
+			case <-timer.C:
+				for i < n {
+					select {
+					case <-arrived:
+						i++
+					default:
+						var firstErr error
+						select {
+						case firstErr = <-errs:
+						default:
+						}
+						abort()
+						if firstErr != nil {
+							t.Fatalf("round %d: only %d of %d commands reached the old owner (err: %v)", round, i, n, firstErr)
+						}
+						t.Fatalf("round %d: only %d of %d commands reached the old owner", round, i, n)
+					}
+				}
+			}
+		}
+		timer.Stop()
 		close(release)
 		wg.Wait()
+		cancel()
 		close(errs)
 		for err := range errs {
 			t.Fatalf("round %d: unexpected err %v", round, err)

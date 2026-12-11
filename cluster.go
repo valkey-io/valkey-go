@@ -170,7 +170,7 @@ func (c *clusterClient) clusterRefreshStartDelay() time.Duration {
 	if iv := c.opt.ClusterOption.ShardsRefreshInterval; iv > 0 && iv < maxDelay {
 		maxDelay = iv
 	}
-	return time.Duration(util.FastRand(int(maxDelay)))
+	return time.Duration(util.FastRand64(int64(maxDelay)))
 }
 
 func (c *clusterClient) clusterRefreshMaxDelay() time.Duration {
