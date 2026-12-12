@@ -176,7 +176,14 @@ func (m *mux) _pipe(ctx context.Context, i uint16) (w wire, err error) {
 	if w = m.muxwires[i].wire.Load().(wire); w == m.init {
 		if w = m.wireFn(ctx); w != m.dead {
 			m.setCloseHookOnWire(i, w)
-			m.muxwires[i].wire.Store(w)
+			// Close can replace the slot with m.dead while wireFn is dialing. Store only
+			// if the slot still waits for a wire, otherwise the new connection would be
+			// installed after Close has already walked the slots, and it would never be
+			// closed: the client would keep serving requests over it.
+			if !m.muxwires[i].wire.CompareAndSwap(m.init, w) {
+				w.Close()
+				w = m.muxwires[i].wire.Load().(wire)
+			}
 		} else {
 			if err = w.Error(); err != ErrClosing {
 				m.clhks.Load().(func(error))(err)
