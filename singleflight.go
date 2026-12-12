@@ -76,10 +76,19 @@ func (c *call) do(fl *flight, fn func() error) error {
 	c.mu.Lock()
 	c.fl = nil
 	c.cn = 0
-	c.ts = time.Now()
+	if fl.err == nil {
+		c.ts = time.Now()
+	}
 	c.mu.Unlock()
 	close(fl.ch)
 	return fl.err
+}
+
+func (c *call) recentlySucceeded(within time.Duration) bool {
+	c.mu.Lock()
+	ts := c.ts
+	c.mu.Unlock()
+	return !ts.IsZero() && time.Since(ts) < within
 }
 
 func (c *call) suppressing() int {
