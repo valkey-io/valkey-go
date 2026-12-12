@@ -52,7 +52,12 @@ func (p *pool) Acquire(ctx context.Context) (v wire) {
 		go func() {
 			<-poolCtx.Done()
 			if context.Cause(poolCtx) != errAcquireComplete { // no need to broadcast if the poolCtx is cancelled explicitly.
+				// Broadcast while holding the lock. The waiter checks ctx.Err() under the lock and then
+				// enters cond.Wait(); without the lock a Broadcast can land between the two and be lost,
+				// leaving the waiter blocked past its context's cancellation.
+				p.cond.L.Lock()
 				p.cond.Broadcast()
+				p.cond.L.Unlock()
 			}
 		}()
 	}
