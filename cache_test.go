@@ -3,6 +3,7 @@ package valkey
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -203,4 +204,24 @@ func (s *simple) Del(key string) {
 
 func (s *simple) Flush() {
 	s.store = nil
+}
+
+// batchedStore is a BatchedCacheStore written the way a store outside this package would be:
+// Flights does what Flight does for each request, in order. It counts the calls of Flight and Flights.
+type batchedStore struct {
+	CacheStore
+	flight  atomic.Int64
+	flights atomic.Int64
+}
+
+func (s *batchedStore) Flight(key, cmd string, ttl time.Duration, now time.Time) (ValkeyMessage, CacheEntry) {
+	s.flight.Add(1)
+	return s.CacheStore.Flight(key, cmd, ttl, now)
+}
+
+func (s *batchedStore) Flights(now time.Time, reqs []FlightRequest, resps []FlightResponse) {
+	s.flights.Add(1)
+	for i, r := range reqs {
+		resps[i].Value, resps[i].Entry = s.CacheStore.Flight(r.Key, r.Cmd, r.TTL, now)
+	}
 }

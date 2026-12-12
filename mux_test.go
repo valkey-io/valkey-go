@@ -2,6 +2,7 @@ package valkey
 
 import (
 	"bufio"
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
@@ -1424,6 +1425,100 @@ func BenchmarkClientSideCachingMiss(b *testing.B) {
 			}
 		})
 	})
+}
+
+// unbatchedStore hides the Flights of the store it wraps, so DoMultiCache calls Flight for each command.
+type unbatchedStore struct{ CacheStore }
+
+// batchedLRU is the built-in store behind a BatchedCacheStore whose Flights finds every hit of a batch under one
+// read lock, and moves the recently used ones to the back of the list under one write lock, as a custom store with
+// one lock would, and hands what is left to Flight.
+type batchedLRU struct{ *lru }
+
+func (s batchedLRU) Flights(now time.Time, reqs []FlightRequest, resps []FlightResponse) {
+	var moves []*list.Element
+	s.mu.RLock()
+	for i, r := range reqs {
+		if kc, ok := s.store[r.Key]; ok {
+			if ele := kc.cache[r.Cmd]; ele != nil {
+				if e := ele.Value.(*cacheEntry); e.val.typ != 0 && e.val.relativePTTL(now) > 0 {
+					resps[i].Value = e.val
+					if atomic.AddUint32(&kc.hits, 1)&moveThreshold == 0 {
+						moves = append(moves, ele)
+					}
+				}
+			}
+		}
+	}
+	s.mu.RUnlock()
+	if len(moves) > 0 {
+		s.mu.Lock()
+		if s.list != nil {
+			for _, ele := range moves {
+				s.list.MoveToBack(ele)
+			}
+		}
+		s.mu.Unlock()
+	}
+	for i, r := range reqs {
+		if resps[i].Value.typ == 0 {
+			resps[i].Value, resps[i].Entry = s.lru.Flight(r.Key, r.Cmd, r.TTL, now)
+		}
+	}
+}
+
+// BenchmarkClientSideCachingDoMultiCacheHit measures all-hit DoMultiCache batches of 1 to 128 GETs, where the
+// client side cache lookup is all that a call does, with three stores:
+//
+//	LRU:       the built-in store: one Flights call under one lock.
+//	Batched:   a custom BatchedCacheStore that finds the hits of a batch under one lock (batchedLRU).
+//	Unbatched: the built-in store behind a CacheStore without Flights: one Flight call, and one lock, per command.
+//
+// The keys are never set, so every GET is answered with nil, which is cached like any other response.
+func BenchmarkClientSideCachingDoMultiCacheHit(b *testing.B) {
+	setup := func(b *testing.B, fn NewCacheStoreFn) *mux {
+		c := makeMux("127.0.0.1:6379", &ClientOption{CacheSizeEachConn: DefaultCacheBytes, NewCacheStoreFn: fn}, func(_ context.Context, dst string, opt *ClientOption) (conn net.Conn, err error) {
+			return net.Dial("tcp", dst)
+		})
+		if err := c.Dial(); err != nil {
+			panic(err)
+		}
+		b.Cleanup(c.Close)
+		b.SetParallelism(100)
+		b.ResetTimer()
+		return c
+	}
+	stores := []struct {
+		name string
+		fn   NewCacheStoreFn
+	}{
+		{name: "LRU"},
+		{name: "Batched", fn: func(opt CacheStoreOption) CacheStore { return batchedLRU{newLRU(opt).(*lru)} }},
+		{name: "Unbatched", fn: func(opt CacheStoreOption) CacheStore { return unbatchedStore{newLRU(opt)} }},
+	}
+	for _, store := range stores {
+		for _, size := range []int{1, 2, 8, 32, 128} {
+			b.Run(store.name+"/"+strconv.Itoa(size), func(b *testing.B) {
+				m := setup(b, store.fn)
+				batch := make([]CacheableTTL, size)
+				for i := range batch {
+					batch[i] = CT(Cacheable(cmds.NewCompleted([]string{"GET", "domulticachehit" + strconv.Itoa(i)})), time.Minute)
+				}
+				m.DoMultiCache(context.Background(), batch...) // fill the client side cache
+				for _, resp := range m.DoMultiCache(context.Background(), batch...).s {
+					if !resp.IsCacheHit() {
+						b.Fatal("unexpected cache miss")
+					}
+				}
+				b.ResetTimer()
+				b.RunParallel(func(pb *testing.PB) {
+					for pb.Next() {
+						m.DoMultiCache(context.Background(), batch...)
+					}
+				})
+			})
+		}
+	}
 }
 
 type mockWire struct {
