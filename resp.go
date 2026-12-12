@@ -346,6 +346,11 @@ next:
 			err = err2
 		}
 		return n, err, clean
+	case typeAttribute:
+		if _, err = readMap(i); err != nil {
+			return 0, err, false
+		}
+		goto next
 	default:
 		_ = i.UnreadByte()
 		m, err := readNextMessage(i)
