@@ -9,6 +9,7 @@ import (
 	"net"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -1000,6 +1001,25 @@ func isExec(cmd Completed) bool {
 	return len(cmd.Commands()) == 1 && cmd.Commands()[0] == "EXEC"
 }
 
+// endsTransaction identifies replies that close an open transaction during lifetime recovery.
+func endsTransaction(cmd Completed, resp ValkeyResult) bool {
+	args := cmd.Commands()
+	if len(args) == 0 {
+		return false
+	}
+	switch strings.ToUpper(args[0]) {
+	case "EXEC":
+		// Valkey also aborts the transaction when EXEC has the wrong arity.
+		return true
+	case "DISCARD", "RESET":
+		return len(args) == 1 && resp.Error() == nil
+	case "QUIT":
+		return resp.Error() == nil
+	default:
+		return false
+	}
+}
+
 func (c *clusterClient) doresultfn(
 	ctx context.Context, results *valkeyresults, retries *connretry, mu *sync.Mutex, cc conn, cIndexes []int, commands []Completed, resps []ValkeyResult, attempts int, hasInit bool,
 ) (clean bool) {
@@ -1194,21 +1214,20 @@ func (c *clusterClient) doretry(
 			var ml []Completed
 		recover:
 			ml = ml[:0]
-			var txIdx int // check transaction block, if zero, then not in transaction
+			txIdx := -1 // -1 means no open transaction.
 			for i, resp := range resps.s {
 				if resp.NonValkeyError() == errConnExpired {
-					if txIdx > 0 {
+					if txIdx >= 0 {
 						ml = re.commands[txIdx:]
 					} else {
 						ml = re.commands[i:]
 					}
 					break
 				}
-				// if no error, then check if transaction block
-				if isMulti(re.commands[i]) {
+				if isMulti(re.commands[i]) && resp.Error() == nil {
 					txIdx = i
-				} else if isExec(re.commands[i]) {
-					txIdx = 0
+				} else if txIdx >= 0 && endsTransaction(re.commands[i], resp) {
+					txIdx = -1
 				}
 			}
 			if len(ml) > 0 {

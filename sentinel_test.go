@@ -2220,6 +2220,13 @@ func TestSentinelClientConnLifetime(t *testing.T) {
 		}
 	})
 
+	t.Run("DoMulti ConnLifetime with leading MULTI", func(t *testing.T) {
+		t.Parallel()
+		client, _, m := setup()
+		t.Cleanup(client.Close)
+		testDoMultiConnLifetimeLeadingMulti(t, client, m)
+	})
+
 	t.Run("DoMulti ConnLifetime Transaction Block", func(t *testing.T) {
 		client, _, m := setup()
 		var (
