@@ -358,9 +358,12 @@ type ClusterOption struct {
 	// Do NOT enable it on Redis 7.x: its CLUSTER SHARDS returns wrong topology after a failover.
 	PreferClusterShards bool
 
-	// LazyRefreshOnNoSlot schedules a background topology refresh instead of refreshing
-	// synchronously on every request for an unassigned slot. The request does not wait for
-	// the refreshed topology and continues with the current slot map.
+	// LazyRefreshOnNoSlot makes a request for a slot with no node schedule a background topology
+	// refresh instead of running one synchronously, so concurrent requests share one pending refresh.
+	// The request fails with ErrNoSlot without waiting, unless retries are enabled and the slot's
+	// shard is listed without an online primary; then it waits for that refresh until its context
+	// is done. The refresh starts after a random delay of up to 1s (up to 30s on clusters of 1000+
+	// nodes), so requests to newly assigned slots can fail with ErrNoSlot during that delay.
 	LazyRefreshOnNoSlot bool
 }
 
