@@ -1013,8 +1013,6 @@ func endsTransaction(cmd Completed, resp ValkeyResult) bool {
 		return true
 	case "DISCARD", "RESET":
 		return len(args) == 1 && resp.Error() == nil
-	case "QUIT":
-		return resp.Error() == nil
 	default:
 		return false
 	}

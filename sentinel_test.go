@@ -2221,7 +2221,6 @@ func TestSentinelClientConnLifetime(t *testing.T) {
 	})
 
 	t.Run("DoMulti ConnLifetime with leading MULTI", func(t *testing.T) {
-		t.Parallel()
 		client, _, m := setup()
 		t.Cleanup(client.Close)
 		testDoMultiConnLifetimeLeadingMulti(t, client, m)
