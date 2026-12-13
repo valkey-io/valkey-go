@@ -330,7 +330,7 @@ func (m *mux) blockingMulti(pool *pool, ctx context.Context, cmd []Completed) (r
 func (m *mux) pipeline(ctx context.Context, cmd Completed) (resp ValkeyResult) {
 	slot := slotfn(len(m.muxwires), cmd.Slot(), cmd.NoReply())
 	wire := m.pipe(ctx, slot)
-	if resp = wire.Do(ctx, cmd); isBroken(resp.NonValkeyError(), wire) {
+	if resp = wire.Do(ctx, cmd); m.isBroken(resp.NonValkeyError(), wire) {
 		m.muxwires[slot].wire.CompareAndSwap(wire, m.init)
 	}
 	return resp
@@ -341,7 +341,7 @@ func (m *mux) pipelineMulti(ctx context.Context, cmd []Completed) (resp *valkeyr
 	wire := m.pipe(ctx, slot)
 	resp = wire.DoMulti(ctx, cmd...)
 	for _, r := range resp.s {
-		if isBroken(r.NonValkeyError(), wire) {
+		if m.isBroken(r.NonValkeyError(), wire) {
 			m.muxwires[slot].wire.CompareAndSwap(wire, m.init)
 			return resp
 		}
@@ -353,7 +353,7 @@ func (m *mux) DoCache(ctx context.Context, cmd Cacheable, ttl time.Duration) Val
 	slot := cmd.Slot() & uint16(len(m.muxwires)-1)
 	wire := m.pipe(ctx, slot)
 	resp := wire.DoCache(ctx, cmd, ttl)
-	if isBroken(resp.NonValkeyError(), wire) {
+	if m.isBroken(resp.NonValkeyError(), wire) {
 		m.muxwires[slot].wire.CompareAndSwap(wire, m.init)
 	}
 	return resp
@@ -412,7 +412,7 @@ func (m *mux) doMultiCache(ctx context.Context, slot uint16, multi []CacheableTT
 	wire := m.pipe(ctx, slot)
 	resps = wire.DoMultiCache(ctx, multi...)
 	for _, r := range resps.s {
-		if isBroken(r.NonValkeyError(), wire) {
+		if m.isBroken(r.NonValkeyError(), wire) {
 			m.muxwires[slot].wire.CompareAndSwap(wire, m.init)
 			return resps
 		}
@@ -424,7 +424,7 @@ func (m *mux) Receive(ctx context.Context, subscribe Completed, fn func(message 
 	slot := slotfn(len(m.muxwires), subscribe.Slot(), subscribe.NoReply())
 	wire := m.pipe(ctx, slot)
 	err := wire.Receive(ctx, subscribe, fn)
-	if isBroken(err, wire) {
+	if m.isBroken(err, wire) {
 		m.muxwires[slot].wire.CompareAndSwap(wire, m.init)
 	}
 	return err
@@ -458,8 +458,8 @@ func (m *mux) Addr() string {
 	return m.dst
 }
 
-func isBroken(err error, w wire) bool {
-	return err != nil && err != ErrClosing && w.Error() != nil
+func (m *mux) isBroken(err error, w wire) bool {
+	return err != nil && err != ErrClosing && w != m.dead && w.Error() != nil
 }
 
 func slotfn(n int, ks uint16, noreply bool) uint16 {

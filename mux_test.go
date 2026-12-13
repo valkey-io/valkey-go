@@ -96,6 +96,38 @@ func TestNewMuxDailErr(t *testing.T) {
 	}
 }
 
+func TestMuxClosedStaysClosed(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	e := errors.New("any")
+	var dials int64
+	dial := func(ctx context.Context, dst string, opt *ClientOption) (net.Conn, error) {
+		atomic.AddInt64(&dials, 1)
+		return nil, e
+	}
+
+	m := makeMux("", &ClientOption{}, dial)
+	m.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	m.Do(ctx, cmds.NewCompleted([]string{"PING"}))
+	m.Do(context.Background(), cmds.NewCompleted([]string{"PING"}))
+	if n := atomic.LoadInt64(&dials); n != 0 {
+		t.Fatalf("closed mux dialed %d times", n)
+	}
+
+	m2 := makeMux("", &ClientOption{}, dial)
+	if err := m2.Dial(); err != e {
+		t.Fatalf("unexpected dial error %v", err)
+	}
+	atomic.StoreInt64(&dials, 0)
+	m2.Close()
+	m2.Do(context.Background(), cmds.NewCompleted([]string{"PING"}))
+	m2.Do(context.Background(), cmds.NewCompleted([]string{"PING"}))
+	if n := atomic.LoadInt64(&dials); n != 0 {
+		t.Fatalf("closed mux dialed %d times after a failed dial", n)
+	}
+}
+
 func TestNewMux(t *testing.T) {
 	defer ShouldNotLeak(SetupLeakDetection())
 	n1, n2 := net.Pipe()
