@@ -19,10 +19,9 @@ import (
 )
 
 const (
-	queueTypeEnvVar = "RUEIDIS_QUEUE_TYPE"
+	queueTypeEnvVar          = "RUEIDIS_QUEUE_TYPE"
+	noProtocolBugPanicEnvVar = "VALKEY_NO_PROTOCOL_BUG_PANIC"
 )
-
-const noProtocolBugPanicEnvVar = "VALKEY_NO_PROTOCOL_BUG_PANIC"
 
 // queue types.
 // queue type defines the type of queue implementation to use for command pipelining
@@ -39,9 +38,10 @@ const (
 	queueTypeFlowBuffer = "flowbuffer"
 )
 
-var queueTypeFromEnv string
-
-var noProtocolBugPanicFromEnv bool
+var (
+	queueTypeFromEnv          string
+	noProtocolBugPanicFromEnv bool
+)
 
 func init() {
 	queueTypeFromEnv = os.Getenv(queueTypeEnvVar)
