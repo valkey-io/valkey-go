@@ -86,7 +86,7 @@ gosec -fmt=text -color=false ./...
 
 # govulncheck checks one module at a time
 for d in $(find . -name go.mod -exec dirname {} \; | sort); do
-  echo "== $d"; (cd "$d" && govulncheck ./...)
+  echo "== $d"; (cd "$d" && govulncheck -show verbose ./...)
 done
 
 # OSV-Scanner reads every go.mod at once

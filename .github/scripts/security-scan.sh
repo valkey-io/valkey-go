@@ -233,10 +233,11 @@ if installed osv-scanner; then
     # version, rather than from its table. One line per advisory: "module|advisory in package version (status)"
     have_jq=no found=""
     if command -v jq >/dev/null 2>&1; then
-      (cd "$REPO" && osv-scanner scan source -r --all-vulns --format json . > "$JSON2" 2>"$TMP/err")
+      LOG3="$OUT/osv-scanner_json.log" # the JSON scan's own messages
+      (cd "$REPO" && osv-scanner scan source -r --all-vulns --format json . > "$JSON2" 2>"$LOG3")
       jcode=$?
       if [ "$jcode" -ge 127 ] || ! jq -e 'has("results")' "$JSON2" >/dev/null 2>&1; then
-        say "      Note: OSV-Scanner's JSON output couldn't be read, so advisories aren't listed per module (see $LOG2)"
+        say "      Note: OSV-Scanner's JSON output couldn't be read, so advisories aren't listed per module (see $LOG3)"
       else
         found=$(jq -r --arg a "$REPO/" --arg b "$REPO_REAL/" '
         .results[]? | (.source.path // "") as $path

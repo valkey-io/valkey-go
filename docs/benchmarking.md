@@ -9,7 +9,7 @@ The benchmarks are in `bench_e2e_test.go`: `BenchmarkClient_Do`, `BenchmarkClien
 | Workflow | When | What it does |
 |---|---|---|
 | `.github/workflows/benchmark-pr.yml` | Pull requests that change Go code or the benchmark tooling | Runs the base and the head of the PR in alternating rounds and writes a [benchstat](https://pkg.go.dev/golang.org/x/perf/cmd/benchstat) comparison to the job summary. Slowdowns above 10% are flagged |
-| `.github/workflows/benchmark-main.yml` | Pushes to `main` that change Go code or the benchmark tooling, unless the `DISABLE_BENCHMARKS` repository variable is `true` | Records the results on the `gh-pages` branch, which feeds the benchmark dashboard |
+| `.github/workflows/benchmark-main.yml` | Pushes to `main` that change Go code or the benchmark tooling. Skipped when the `DISABLE_BENCHMARKS` repository variable is `true` or the `gh-pages` branch doesn't exist | Records the results on the `gh-pages` branch, which feeds the benchmark dashboard |
 
 ### Run them locally
 
@@ -28,11 +28,13 @@ From the root of a valkey-go checkout:
 docker compose rm -sfv valkey                     # stop and remove only the benchmark server
 ```
 
+If the Compose `valkey` service was already running, `start-valkey` uses it as it is, and `docker compose rm` (here and below) removes it; leave that command out to keep it.
+
 `run main` runs `go test -bench` with `-benchmem` and `-count 10`. `BENCH_SAMPLES` changes the number of samples and `BENCH_TIMEOUT` the time limit (30m by default).
 
 ### Compare two versions
 
-To see whether a change makes valkey-go faster or slower, check out both versions side by side and let `bench.sh` run them the way the PR workflow does:
+To see whether a change makes valkey-go faster or slower, check out both versions side by side and let `bench.sh` run them the way the PR workflow does. `run pr` needs GNU `timeout`, which macOS doesn't include: install coreutils (for example `brew install coreutils`) and run `export PATH="$(brew --prefix)/opt/coreutils/libexec/gnubin:$PATH"` first.
 
 ```sh
 git worktree add --detach /tmp/base origin/main   # the version to compare against
@@ -84,5 +86,5 @@ You should get the same picture, not the same numbers: which client is faster wh
 
 - **Take at least 10 samples** (`-count 10`) and compare them with benchstat instead of comparing single runs.
 - **Compare like with like:** the same machine, Go version, server version and settings on both sides.
-- **Start each run from the same server state.** Earlier runs can leave state that slows later ones. For example, `DoCache` runs fill the server's client-tracking table (up to `tracking-table-max-keys`), so run `FLUSHALL` before each client-side caching run.
+- **Start each run from the same server state.** Earlier runs can leave state that slows later ones. For example, `DoCache` runs fill the server's client-tracking table (up to `tracking-table-max-keys`), so run `FLUSHALL` on the benchmark server before each client-side caching run. `FLUSHALL` deletes every key, so never run it on a server that holds other data.
 - **Check the server isn't the limit.** With many goroutines, a single Valkey server can become the bottleneck, and every client then looks the same.
