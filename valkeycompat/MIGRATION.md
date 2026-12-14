@@ -276,7 +276,7 @@ Supported `valkey.ParseURL` query parameters:
 | `PoolSize`, `MaxActiveConns` | `PipelineMultiplex` (non-blocking) / `BlockingPoolSize` (blocking) | `PipelineMultiplex` defaults to `2` (`2^2 = 4` connections, capped by `int(math.Log2(GOMAXPROCS))`) for Standalone/Sentinel and `0` (`1` connection per node) for Cluster; max `8`. `BlockingPoolSize` defaults to `1024` (`DefaultPoolSize`). |
 | `MinIdleConns` | `BlockingPoolMinSize` | Defaults to `0`; takes effect only when `BlockingPoolCleanup > 0`. |
 | `ConnMaxIdleTime` (`IdleTimeout` in v8) | `BlockingPoolCleanup` | Defaults to `0` (disabled; applies only to idle blocking connections). |
-| `PoolTimeout` | Per-call `ctx` deadline | Context timeout bounds waiting for a blocking connection. |
+| `PoolTimeout` | Per-call `ctx` deadline | Context timeout bounds waiting for a blocking command connection; note that `Dedicate()` (used by `Watch` and `PubSub`) acquires a connection with `context.Background()` in Standalone and Sentinel modes, so a full blocking pool can wait past `ctx` there. |
 | — | `BlockingPipeline` | Pipelines exceeding this command count run on the blocking pool (default `2000`, `DefaultBlockingPipeline`). |
 | `AutoPipeline` (`v9.23+`) | Enabled by default (`DisableAutoPipelining: false`) | Leave default on; set `DisableAutoPipelining: true` only to force one-command-per-connection pooling. |
 | — | `MaxFlushDelay` | Optional wait window (e.g., `20 * time.Microsecond`) to coalesce small writes into larger batches under high concurrency. |
@@ -285,7 +285,7 @@ Supported `valkey.ParseURL` query parameters:
 
 ### 3.3 Timeouts and Context Deadlines
 
-> **Important:** In `go-redis`, `ContextTimeoutEnabled` defaults to `false`, which means `go-redis` **ignores** `context.WithTimeout` deadlines once a command is sent over the network and waits for `ReadTimeout` (default 3 s) instead. **`valkey-go` always enforces the caller's `ctx` deadline.**
+> **Important:** In `go-redis`, `ContextTimeoutEnabled` defaults to `false`, which means `go-redis` **ignores** `context.WithTimeout` deadlines once a command is sent over the network and waits for `ReadTimeout` (default 3 s) instead. **`valkey-go` enforces the caller's `ctx` deadline on command execution.** One exception: in Standalone and Sentinel modes, `Dedicate()` (called by `Watch` and `PubSub`) acquires a connection from the blocking pool with `context.Background()`, so if the blocking pool (`BlockingPoolSize`, default `1024`) is full, that acquisition wait is not bounded by the caller's `ctx` deadline.
 
 Before migrating, audit any call sites that pass a short `context.WithTimeout` (for example, 50 ms) that previously relied on `go-redis` silently falling back to `ReadTimeout`.
 
@@ -293,8 +293,8 @@ Before migrating, audit any call sites that pass a short `context.WithTimeout` (
 | :--- | :--- | :--- |
 | `DialTimeout` (5 s) | `Dialer.Timeout` | Defaults to `5s` (`Dialer.KeepAlive` defaults to `1s`). |
 | `WriteTimeout` (3 s) | `ConnWriteTimeout` | Defaults to `max(1s, Dialer.KeepAlive) * 10` (`10s` with the default `1s` keepalive). Controls per-connection I/O deadline and background `PING` health checks. |
-| `ReadTimeout` (3 s) | Per-call `context.WithTimeout` + `ConnWriteTimeout` | `valkey-go` has no global `ReadTimeout` field; enforce per-operation budgets via `ctx`. |
-| `ContextTimeoutEnabled` (`false`) | Always enabled | Cannot be disabled. |
+| `ReadTimeout` (3 s) | Per-call `context.WithTimeout` + `ConnWriteTimeout` | `valkey-go` has no global `ReadTimeout` field; enforce per-operation budgets via `ctx` (noting the Standalone/Sentinel `Dedicate()` pool-acquisition exception above). |
+| `ContextTimeoutEnabled` (`false`) | Always enabled for command execution | Cannot be disabled; does not bound Standalone/Sentinel `Dedicate()` pool acquisition when the blocking pool is full. |
 
 ### 3.4 Cluster Mode
 
@@ -327,6 +327,9 @@ rdb := valkeycompat.NewAdapter(client)
 err = rdb.ForEachMaster(ctx, func(ctx context.Context, shard valkeycompat.Cmdable) error {
 	return shard.Ping(ctx).Err()
 })
+if err != nil {
+	log.Fatal(err)
+}
 ```
 
 | `go-redis` `ClusterOptions` | `valkey.ClientOption` / `ClusterOption` | Notes |
@@ -439,7 +442,14 @@ if err != nil && !errors.Is(err, valkeycompat.Nil) {
 	log.Fatal(err)
 }
 for _, cmd := range getCmds {
-	fmt.Println(cmd.Val())
+	val, err := cmd.Result()
+	if errors.Is(err, valkeycompat.Nil) {
+		continue
+	}
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(val)
 }
 ```
 
@@ -469,15 +479,20 @@ txf := func(tx valkeycompat.Tx) error {
 	return err
 }
 
+committed := false
 for range 5 {
 	err := rdb.Watch(ctx, txf, key)
 	if err == nil {
+		committed = true
 		break
 	}
 	if errors.Is(err, valkeycompat.TxFailedErr) {
 		continue // Watched key changed concurrently; retry
 	}
 	log.Fatal(err)
+}
+if !committed {
+	log.Fatal("transaction failed after 5 attempts")
 }
 ```
 
@@ -489,18 +504,24 @@ for range 5 {
 Change `*redis.PubSub` references to the `valkeycompat.PubSub` interface. `Subscribe`, `PSubscribe`, and `SSubscribe` (Valkey/Redis 7+ sharded Pub/Sub) are all supported:
 
 ```go
+// Option 1: Subscribe directly and receive with context/timeout support
 pubsub := rdb.Subscribe(ctx, "orders:events")
 defer pubsub.Close()
 
-// Option 1: Receive with context/timeout support
 raw, err := pubsub.ReceiveTimeout(ctx, 5*time.Second)
 if err != nil {
 	log.Fatal(err)
 }
 fmt.Printf("first event: %T %v\n", raw, raw)
 
-// Option 2: Buffered message channel (default buffer size is 1000)
-ch := pubsub.Channel(valkeycompat.WithChannelSize(100))
+// Option 2: Configure WithChannelSize on an empty PubSub BEFORE subscribing or receiving
+customPS := rdb.Subscribe(ctx)
+defer customPS.Close()
+
+ch := customPS.Channel(valkeycompat.WithChannelSize(100))
+if err := customPS.Subscribe(ctx, "orders:events"); err != nil {
+	log.Fatal(err)
+}
 select {
 case msg, ok := <-ch:
 	if ok {
@@ -513,7 +534,7 @@ case <-ctx.Done():
 Important `valkeycompat.PubSub` differences from `go-redis`:
 
 - **`Receive(ctx)` and `ReceiveMessage(ctx)` ignore `ctx`:** They read directly from the internal channel and unblock only when a message arrives or `pubsub.Close()` is called (returning `"valkey: client is closed"`). Use `ReceiveTimeout(ctx, timeout)` or `select` on `pubsub.Channel()` + `<-ctx.Done()` whenever you need cancellation or deadlines.
-- **Buffer overflow drops messages:** `Channel` / `ChannelWithSubscriptions` defaults to a buffer of `1000` messages (`WithChannelSize`) and performs a non-blocking send, dropping incoming messages if the consumer falls behind.
+- **Buffer sizing and overflow drops:** `WithChannelSize` configures the internal subscription/message buffer (default `1000`), while the `<-chan *Message` returned by `Channel()` is unbuffered and forwards from it. Calling `rdb.Subscribe(ctx, "ch")` immediately initializes that internal buffer with the default size `1000`, so a later `WithChannelSize` option is ignored—create an empty `rdb.Subscribe(ctx)` handle and call `Channel(valkeycompat.WithChannelSize(n))` (or `ChannelWithSubscriptions`) *before* calling `Subscribe`/`Receive*`. When the internal buffer is full, incoming messages are dropped via a non-blocking send.
 - **Compatibility no-ops:** `WithChannelHealthCheckInterval`, `WithChannelSendTimeout`, and `pubsub.Ping(ctx)` are no-ops because `valkey-go` manages connection keepalive automatically.
 - **Mixing regular and sharded subscriptions:** Calling `SSubscribe` on a `PubSub` instance that already called `Subscribe` or `PSubscribe` returns `pubsub: cannot use SSubscribe after using Subscribe or PSubscribe`. Use a separate `rdb.SSubscribe(ctx, ...)` handle for sharded channels.
 
@@ -556,7 +577,11 @@ rdb := valkeycompat.NewAdapter(client)
 
 // Served from local memory until TTL expires or the server pushes an invalidation:
 val, err := rdb.Cache(time.Minute).Get(ctx, "feature:flags").Result()
-if err != nil && !errors.Is(err, valkeycompat.Nil) {
+if errors.Is(err, valkeycompat.Nil) {
+	fmt.Println("key does not exist")
+	return
+}
+if err != nil {
 	log.Fatal(err)
 }
 fmt.Println(val)
@@ -596,6 +621,8 @@ Available on `main` (`v1.0.81+`):
 err := rdb.SetIFEQ(ctx, "job:lock", "worker-2", "worker-1", time.Minute).Err()
 if errors.Is(err, valkeycompat.Nil) {
 	// Current value did not match "worker-1"
+} else if err != nil {
+	log.Fatal(err)
 }
 
 // Or via SetArgs (MatchValue must be non-nil when Mode is "IFEQ"):
@@ -604,7 +631,10 @@ res, err := rdb.SetArgs(ctx, "job:lock", "worker-3", valkeycompat.SetArgs{
 	MatchValue: "worker-2",
 	TTL:        time.Minute,
 }).Result()
-_ = res
+if err != nil && !errors.Is(err, valkeycompat.Nil) {
+	log.Fatal(err)
+}
+fmt.Println(res)
 
 // Stream auto-claim returning deleted pending entry IDs:
 claimed, nextStart, deletedIDs, err := rdb.XAutoClaimWithDeleted(ctx, valkeycompat.XAutoClaimArgs{
@@ -615,7 +645,10 @@ claimed, nextStart, deletedIDs, err := rdb.XAutoClaimWithDeleted(ctx, valkeycomp
 	Start:    "0-0",
 	Count:    10,
 }).Result()
-_, _, _, _ = claimed, nextStart, deletedIDs, err
+if err != nil {
+	log.Fatal(err)
+}
+fmt.Printf("claimed=%d next=%s deleted=%v\n", len(claimed), nextStart, deletedIDs)
 ```
 
 > **Note:** Passing `SetArgs{Mode: "IFEQ", MatchValue: nil}` panics (`valkey: SetArgs with Mode IFEQ requires non-nil MatchValue`). An empty string `MatchValue: ""` is valid.
@@ -800,8 +833,13 @@ type loggingHook struct{}
 
 func (h *loggingHook) Do(client valkey.Client, ctx context.Context, cmd valkey.Completed) valkey.ValkeyResult {
 	start := time.Now()
+	// Capture the command name before client.Do, which recycles unpinned commands before returning.
+	name := ""
+	if args := cmd.Commands(); len(args) > 0 {
+		name = args[0]
+	}
 	resp := client.Do(ctx, cmd)
-	log.Printf("cmd=%s dur=%v err=%v", cmd.Commands()[0], time.Since(start), resp.Error())
+	log.Printf("cmd=%s dur=%v err=%v", name, time.Since(start), resp.Error())
 	return resp
 }
 
@@ -935,7 +973,7 @@ Memorystore-specific migration notes (see the [`valkeygcp` README](https://githu
 | `SetNX` / `SetXX` condition not met | `(false, nil)` | Identical `(false, nil)` | No change needed. |
 | `HGetAll` on missing key | `(map[string]string{}, nil)` | Identical `(map[string]string{}, nil)` | No change needed. |
 | `MGet` with missing keys | `[]any{"val", nil}` | Identical `[]any{"val", nil}` | No change needed. |
-| `Context` deadline exceeded | Ignored by default (`ContextTimeoutEnabled: false`) | Always returns `context.DeadlineExceeded` | Review tight context deadlines (see [Section 3.3](#33-timeouts-and-context-deadlines)). |
+| `Context` deadline exceeded | Ignored by default (`ContextTimeoutEnabled: false`) | Enforced on command execution (`context.DeadlineExceeded`); Standalone/Sentinel `Dedicate()` pool acquisition uses `context.Background()` | Review tight context deadlines (see [Section 3.3](#33-timeouts-and-context-deadlines)). |
 
 ### 5.2 Cluster Cross-Slot Panics
 
@@ -1006,6 +1044,10 @@ Execute any command supported by your server but not yet on `valkeycompat` throu
 n, err := rdb.Client().Do(ctx,
 	rdb.Client().B().Arbitrary("DELEX").Keys("lock:job").Args("IFEQ", "worker-1").Build(),
 ).AsInt64()
+if err != nil {
+	log.Fatal(err)
+}
+fmt.Println(n)
 ```
 
 ---
@@ -1082,9 +1124,14 @@ func (s *OrderService) BatchHydrate(ctx context.Context, skus []string) (map[str
 	}
 	out := make(map[string]string, len(skus))
 	for sku, cmd := range cmds {
-		if v, e := cmd.Result(); e == nil {
-			out[sku] = v
+		v, err := cmd.Result()
+		if errors.Is(err, valkeycompat.Nil) {
+			continue
 		}
+		if err != nil {
+			return nil, err
+		}
+		out[sku] = v
 	}
 	return out, nil
 }
@@ -1135,11 +1182,16 @@ func (s *OrderService) AppendAndConsumeOrder(ctx context.Context, stream, group,
 		Count:    1,
 		Block:    time.Second,
 	}).Result()
-	if err != nil || len(res) == 0 || len(res[0].Messages) == 0 {
-		return "", fmt.Errorf("xreadgroup empty: %w", err)
+	if err != nil {
+		return "", err
+	}
+	if len(res) == 0 || len(res[0].Messages) == 0 {
+		return "", errors.New("xreadgroup returned no messages")
 	}
 	msg := res[0].Messages[0]
-	_ = s.rdb.XAck(ctx, stream, group, msg.ID).Err()
+	if err := s.rdb.XAck(ctx, stream, group, msg.ID).Err(); err != nil {
+		return "", err
+	}
 	return fmt.Sprint(msg.Values["order_id"]), nil
 }
 ```
@@ -1197,6 +1249,10 @@ members, err := rdb.ZRangeByScore(ctx, "leaderboard", valkeycompat.ZRangeBy{
 	Min: "100",
 	Max: "200",
 }).Result()
+if err != nil {
+	log.Fatal(err)
+}
+fmt.Println(members)
 ```
 
 ---
@@ -1223,10 +1279,15 @@ if err == nil {
 
 // 3. Cross-slot MGET helper safe in Cluster mode:
 m, err := valkey.MGet(native, ctx, []string{"user:1", "user:2"})
-if err == nil {
-	if msg, ok := m["user:1"]; ok {
-		fmt.Println(msg.ToString())
+if err != nil {
+	log.Fatal(err)
+}
+if msg, ok := m["user:1"]; ok {
+	v, err := msg.ToString()
+	if err != nil && !valkey.IsValkeyNil(err) {
+		log.Fatal(err)
 	}
+	fmt.Println(v)
 }
 
 // 4. Manual pipeline (call Pin() if inspecting cmds[i] after DoMulti recycles them):
@@ -1235,7 +1296,13 @@ for i := range 5 {
 	cmds = append(cmds, native.B().Get().Key("item:"+strconv.Itoa(i)).Build().Pin())
 }
 for i, resp := range native.DoMulti(ctx, cmds...) {
-	v, _ := resp.ToString()
+	v, err := resp.ToString()
+	if valkey.IsValkeyNil(err) {
+		continue
+	}
+	if err != nil {
+		log.Fatal(err)
+	}
 	fmt.Println(cmds[i].Commands()[1], "=", v)
 }
 

@@ -37,10 +37,15 @@ func main() {
 	defer client.Close()
 
 	rdb := valkeycompat.NewAdapter(client)
-	_, _ = rdb.SetNX(ctx, "key", "val", time.Second).Result()
+	if _, err := rdb.SetNX(ctx, "key", "val", time.Second).Result(); err != nil {
+		panic(err)
+	}
 
 	// With client-side caching:
-	res, _ := rdb.Cache(time.Second).Get(ctx, "key").Result()
+	res, err := rdb.Cache(time.Second).Get(ctx, "key").Result()
+	if err != nil {
+		panic(err)
+	}
 	fmt.Println(res)
 }
 ```
