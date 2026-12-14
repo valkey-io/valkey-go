@@ -9,7 +9,7 @@ The benchmarks are in `bench_e2e_test.go`: `BenchmarkClient_Do`, `BenchmarkClien
 | Workflow | When | What it does |
 |---|---|---|
 | `.github/workflows/benchmark-pr.yml` | Pull requests that change Go code or the benchmark tooling | Runs the base and the head of the PR in alternating rounds and writes a [benchstat](https://pkg.go.dev/golang.org/x/perf/cmd/benchstat) comparison to the job summary. Slowdowns above 10% are flagged |
-| `.github/workflows/benchmark-main.yml` | Every push to `main` | Records the results on the `gh-pages` branch, which feeds the benchmark dashboard |
+| `.github/workflows/benchmark-main.yml` | Pushes to `main` that change Go code or the benchmark tooling, unless the `DISABLE_BENCHMARKS` repository variable is `true` | Records the results on the `gh-pages` branch, which feeds the benchmark dashboard |
 
 ### Run them locally
 
@@ -25,7 +25,7 @@ From the root of a valkey-go checkout:
 ```sh
 .github/scripts/bench.sh start-valkey             # docker compose up -d valkey, then waits for PONG
 .github/scripts/bench.sh run main /tmp/bench.txt  # 10 samples of each benchmark
-docker compose down -v                            # stop the server
+docker compose rm -sfv valkey                     # stop and remove only the benchmark server
 ```
 
 `run main` runs `go test -bench` with `-benchmem` and `-count 10`. `BENCH_SAMPLES` changes the number of samples and `BENCH_TIMEOUT` the time limit (30m by default).
@@ -39,11 +39,11 @@ git worktree add --detach /tmp/base origin/main   # the version to compare again
 .github/scripts/bench.sh start-valkey
 .github/scripts/bench.sh run pr /tmp/base . /tmp/bench-cmp
 .github/scripts/bench.sh report pr /tmp/bench-cmp
-docker compose down -v
+docker compose rm -sfv valkey
 git worktree remove /tmp/base
 ```
 
-`run pr` builds both test binaries with the same copy of `bench_e2e_test.go` and alternates between them, so a busy machine affects both sides alike. `report pr` prints the benchstat table; `REGRESSION_THRESHOLD` changes the 10% limit for flagging a slowdown.
+`run pr` builds both test binaries with the same copy of `bench_e2e_test.go` and alternates between them, so a busy machine affects both sides alike. If the base doesn't build with the head's copy, `run pr` falls back to the base's own copy (or none) and the report says so in a note; benchmarks that differ between the two copies aren't compared like for like. `report pr` prints the benchstat table; `REGRESSION_THRESHOLD` changes the 10% limit for flagging a slowdown.
 
 ## Client comparison with go-redis and GLIDE
 
@@ -64,8 +64,9 @@ export BENCHSTAT=$HOME/tools/benchstat-20261117/benchstat
 ```sh
 git clone --single-branch --branch go-client-benchmark https://github.com/mnalawade-10/valkey-go-gcp.git go-client-benchmark
 cd go-client-benchmark/scripts
+export TAG=official-$(date -u +%Y%m%d)   # names the results; the summary below reuses it
 IMAGE=valkey/valkey@sha256:139d21c97b1a956e42e29b1e4ede4752a6ff52d1a0db9ef0ff4954a570f23976 GOTOOLCHAIN=go1.27.3 ./run_all.sh
-python3 summarize_official.py official-<UTC date of the run> > summary.md
+python3 summarize_official.py "$TAG" > summary.md
 ./servers.sh down   # stop the Valkey servers the run started
 ```
 

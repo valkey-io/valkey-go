@@ -72,7 +72,7 @@ From the root of a valkey-go checkout:
 bash .github/scripts/security-scan.sh . /tmp/valkey-scan-logs
 ```
 
-The script runs `go vet`, staticcheck, gosec, govulncheck and OSV-Scanner. For each one it prints what it checks, the result for each of the 16 modules, and the path of its full log. It ends with a summary table and saves everything it printed as `summary.txt` in the output folder. It needs bash 4 or later, takes a few minutes, and only reads the checkout. [jq](https://jqlang.org/) is optional: with it, the OSV-Scanner step lists the advisories for each module.
+The script runs `go vet`, staticcheck, gosec, govulncheck and OSV-Scanner. For each one it prints what it checks, the result for each module it covers, and the path of its full log. `go vet` and staticcheck cover only the root module, like valkey-go's CI. It ends with a summary table and saves everything it printed as `summary.txt` in the output folder. It needs bash 4 or later, takes a few minutes, and only reads the checkout. [jq](https://jqlang.org/) is optional: with it, the OSV-Scanner step lists the advisories for each module.
 
 ### One at a time
 
@@ -139,7 +139,7 @@ Each finding shows the advisory ID (with a link to pkg.go.dev), the version in u
 
 ### OSV-Scanner
 
-The `Total ...` line counts advisories for code that's actually called. By default, OSV-Scanner hides advisories for code that isn't called; with `--all-vulns` they appear in a table under "Uncalled vulnerabilities", with the advisory, its CVSS score, the package, the version in use, the fixed version and the `go.mod` it came from.
+The `Total ...` line counts the advisories the default scan reports: those in code that's called, and those whose call analysis couldn't run. Check the log for analysis errors before treating an advisory as called. By default, OSV-Scanner hides advisories for code that isn't called; with `--all-vulns` they appear in a table under "Uncalled vulnerabilities", with the advisory, its CVSS score, the package, the version in use, the fixed version and the `go.mod` it came from.
 
 ### gosec
 

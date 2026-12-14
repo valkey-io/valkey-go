@@ -263,11 +263,12 @@ if installed osv-scanner; then
         deps=$(grep -F "Scanned $c file and found" <<< "$out2" | sed -E 's/.*found ([0-9]+) package.*/\1/' | head -1)
         [ -n "$deps" ] && break
       done
-      res="${deps:-?} dependencies checked"
-      if [ "$have_jq" = yes ]; then
-        vulns=$(awk -F'|' -v m="$m" '$1 == m { printf "%s%s", (n++ ? "; " : ""), $2 }' <<< "$found")
-        res="$res; ${vulns:-no known vulnerabilities}"
-      fi
+      vulns=""
+      [ "$have_jq" = yes ] && vulns=$(awk -F'|' -v m="$m" '$1 == m { printf "%s%s", (n++ ? "; " : ""), $2 }' <<< "$found")
+      if [ -n "$vulns" ]; then res="${deps:-?} dependencies checked; $vulns"
+      elif [ -z "$deps" ]; then res="not checked: OSV-Scanner didn't report scanning this go.mod (see $LOG2)"
+      elif [ "$have_jq" = yes ]; then res="$deps dependencies checked; no known vulnerabilities"
+      else res="$deps dependencies checked"; fi
       row "$(modname "$d")" "$res"
     done
     if [ "$have_jq" = yes ]; then # advisories for go.mod files that aren't one of the modules above
@@ -275,10 +276,12 @@ if installed osv-scanner; then
         [ -n "$m" ] && [ -z "${IS_MODULE[$m]:-}" ] && row "$m" "$v"
       done <<< "$found"
     fi
-    in_called=$(sed -nE 's/^Total [0-9]+ packages? affected by ([0-9]+) known vulnerabilit.*/\1/p' <<< "$out1" | head -1)
-    [ -z "$in_called" ] && grep -q "No issues found" <<< "$out1" && in_called=0
-    if [ -n "$in_called" ]; then OSV_RES="$(count "$in_called" "known vulnerability" "known vulnerabilities") in called code"
-    else OSV_RES="couldn't read the number of vulnerabilities in called code (see $LOG1)"; fi
+    # The default scan's total includes advisories whose call analysis couldn't run, not only those in called code.
+    reported=$(sed -nE 's/^Total [0-9]+ packages? affected by ([0-9]+) known vulnerabilit.*/\1/p' <<< "$out1" | head -1)
+    [ -z "$reported" ] && grep -q "No issues found" <<< "$out1" && reported=0
+    if [ -n "$reported" ]; then
+      OSV_RES="$(count "$reported" "known vulnerability" "known vulnerabilities") reported (in called code, or where call analysis didn't run)"
+    else OSV_RES="couldn't read the number of reported vulnerabilities (see $LOG1)"; fi
     if [ "$have_jq" = yes ]; then
       not_called=$(grep "(not called" <<< "$found" | sed -E 's/^[^|]*\|([^ ]+) in .*/\1/' | sort | uniq -c |
         awk '{ printf "%s%s (%s)", (NR > 1 ? ", " : ""), $2, ($1 == 1 ? "1 go.mod file" : $1 " go.mod files") }')
