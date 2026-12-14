@@ -1,6 +1,6 @@
 # Benchmarking
 
-valkey-go has two kinds of benchmarks: the built-in benchmarks that CI runs on every pull request and on `main`, and a client comparison against go-redis and GLIDE behind the README's benchmark section. This guide shows how to run both and how to compare results.
+valkey-go has two kinds of benchmarks: the built-in benchmarks that CI runs on pull requests and on `main`, and a client comparison against go-redis and GLIDE behind the README's benchmark section. This guide shows how to run both and how to compare results.
 
 ## Built-in benchmarks
 
