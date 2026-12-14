@@ -69,7 +69,7 @@ python3 summarize_official.py official-<UTC date of the run> > summary.md
 ./servers.sh down   # stop the Valkey servers the run started
 ```
 
-The whole run takes about 6 hours. `PARTS="l1 rates" ./run_all.sh` runs only the parts behind the README's tables: throughput (`l1`) and latency at fixed request rates (`rates`). The branch's README lists every part, from the server's own capacity to cluster, TLS, client-side caching and failover runs.
+The whole run takes about 6 hours. `PARTS="l1 rates stale" ./run_all.sh` runs only the parts behind the README's tables: throughput (`l1`), latency at fixed request rates (`rates`) and reads through each client's cache (`stale`). The `DoCache` hit-rate table comes from a separate run with a `FLUSHALL` before each run; the branch's README has the command. It also lists every part, from the server's own capacity to cluster, TLS and failover runs.
 
 ### Get comparable numbers
 
@@ -83,4 +83,5 @@ You should get the same picture, not the same numbers: which client is faster wh
 
 - **Take at least 10 samples** (`-count 10`) and compare them with benchstat instead of comparing single runs.
 - **Compare like with like:** the same machine, Go version, server version and settings on both sides.
+- **Start each run from the same server state.** Earlier runs can leave state that slows later ones. For example, `DoCache` runs fill the server's client-tracking table (up to `tracking-table-max-keys`), so run `FLUSHALL` before each client-side caching run.
 - **Check the server isn't the limit.** With many goroutines, a single Valkey server can become the bottleneck, and every client then looks the same.
