@@ -285,7 +285,9 @@ Supported `valkey.ParseURL` query parameters:
 
 ### 3.3 Timeouts and Context Deadlines
 
-> **Important:** In `go-redis`, `ContextTimeoutEnabled` defaults to `false`, which means `go-redis` **ignores** `context.WithTimeout` deadlines once a command is sent over the network and waits for `ReadTimeout` (default 3 s) instead. **`valkey-go` enforces the caller's `ctx` deadline on command execution.** One exception: in Standalone and Sentinel modes, `Dedicate()` (called by `Watch` and `PubSub`) acquires a connection from the blocking pool with `context.Background()`, so if the blocking pool (`BlockingPoolSize`, default `1024`) is full, that acquisition wait is not bounded by the caller's `ctx` deadline.
+> **Important:** In `go-redis`, `ContextTimeoutEnabled` defaults to `false`, which means `go-redis` **ignores** `context.WithTimeout` deadlines once a command is sent over the network and waits for `ReadTimeout` (default 3 s) instead. **`valkey-go` enforces the caller's `ctx` deadline on command execution** (note that returning early on timeout does not guarantee the server did not already execute a sent command), **with two connection-acquisition exceptions:** (1) in Standalone and Sentinel modes, `Dedicated` / `Dedicate()` (called by `Watch` and `PubSub`) acquires a connection from the blocking pool with `context.Background()`, so if the blocking pool (`BlockingPoolSize`, default `1024`) is full, that wait is not bounded by the caller's `ctx` deadline; and (2) when another goroutine is already dialing the same multiplexed connection slot, concurrent commands wait for that dial attempt to complete (`mux._pipe`) without checking their own `ctx` deadline.
+>
+> **Manual cancellation before a deadline (`context.WithCancel`):** Calling `cancel()` before a deadline is only observed once a connection has entered pipeline mode (started automatically under concurrency). On low-concurrency connections or dedicated blocking-pool connections (such as `BLPOP` or `XREAD BLOCK`), set `ClientOption.AlwaysPipelining: true` if you need explicit `cancel()` respected promptly.
 
 Before migrating, audit any call sites that pass a short `context.WithTimeout` (for example, 50 ms) that previously relied on `go-redis` silently falling back to `ReadTimeout`.
 
@@ -293,8 +295,8 @@ Before migrating, audit any call sites that pass a short `context.WithTimeout` (
 | :--- | :--- | :--- |
 | `DialTimeout` (5 s) | `Dialer.Timeout` | Defaults to `5s` (`Dialer.KeepAlive` defaults to `1s`). |
 | `WriteTimeout` (3 s) | `ConnWriteTimeout` | Defaults to `max(1s, Dialer.KeepAlive) * 10` (`10s` with the default `1s` keepalive). Controls per-connection I/O deadline and background `PING` health checks. |
-| `ReadTimeout` (3 s) | Per-call `context.WithTimeout` + `ConnWriteTimeout` | `valkey-go` has no global `ReadTimeout` field; enforce per-operation budgets via `ctx` (noting the Standalone/Sentinel `Dedicate()` pool-acquisition exception above). |
-| `ContextTimeoutEnabled` (`false`) | Always enabled for command execution | Cannot be disabled; does not bound Standalone/Sentinel `Dedicate()` pool acquisition when the blocking pool is full. |
+| `ReadTimeout` (3 s) | Per-call `context.WithTimeout` + `ConnWriteTimeout` | `valkey-go` has no global `ReadTimeout` field; enforce per-operation budgets via `ctx` (noting the two connection-acquisition exceptions above). |
+| `ContextTimeoutEnabled` (`false`) | Always enabled for command execution | Cannot be disabled; subject to the two connection-acquisition exceptions above. Set `AlwaysPipelining: true` to observe manual `cancel()` before deadlines on dedicated/blocking connections. |
 
 ### 3.4 Cluster Mode
 
@@ -429,17 +431,27 @@ defer client.Close()
 Explicit pipelining works the same way as in `go-redis` and is **cross-slot safe in Cluster mode** (`valkey-go` groups pipelined commands by shard automatically):
 
 ```go
-var getCmds []*valkeycompat.StringCmd
+var (
+	setCmds []*valkeycompat.StatusCmd
+	getCmds []*valkeycompat.StringCmd
+)
 _, err := rdb.Pipelined(ctx, func(pipe valkeycompat.Pipeliner) error {
 	for i := range 10 {
 		key := fmt.Sprintf("item:%d", i)
-		pipe.Set(ctx, key, i, time.Minute)
+		setCmds = append(setCmds, pipe.Set(ctx, key, i, time.Minute))
 		getCmds = append(getCmds, pipe.Get(ctx, key))
 	}
 	return nil
 })
 if err != nil && !errors.Is(err, valkeycompat.Nil) {
 	log.Fatal(err)
+}
+// Check every command handle (including SETs): if an earlier GET misses,
+// Pipelined returns valkeycompat.Nil even if a later SET fails.
+for _, cmd := range setCmds {
+	if err := cmd.Err(); err != nil {
+		log.Fatal(err)
+	}
 }
 for _, cmd := range getCmds {
 	val, err := cmd.Result()
@@ -631,10 +643,13 @@ res, err := rdb.SetArgs(ctx, "job:lock", "worker-3", valkeycompat.SetArgs{
 	MatchValue: "worker-2",
 	TTL:        time.Minute,
 }).Result()
-if err != nil && !errors.Is(err, valkeycompat.Nil) {
+if errors.Is(err, valkeycompat.Nil) {
+	fmt.Println("lock value did not match worker-2")
+} else if err != nil {
 	log.Fatal(err)
+} else {
+	fmt.Println(res)
 }
-fmt.Println(res)
 
 // Stream auto-claim returning deleted pending entry IDs:
 claimed, nextStart, deletedIDs, err := rdb.XAutoClaimWithDeleted(ctx, valkeycompat.XAutoClaimArgs{
@@ -916,6 +931,8 @@ func connectMemorystore(ctx context.Context) {
 	rdb := valkeycompat.NewAdapter(client)
 	if err := rdb.ConfigSet(ctx, "maxmemory", "1gb").Err(); valkey.IsValkeyNoPerm(err) {
 		log.Println("CONFIG SET is blocked by Memorystore; update via --update-engine-configs")
+	} else if err != nil {
+		log.Fatal(err)
 	}
 
 	// 2. Token Auth from Secret Manager (auto-reloads on rotation):
@@ -973,7 +990,7 @@ Memorystore-specific migration notes (see the [`valkeygcp` README](https://githu
 | `SetNX` / `SetXX` condition not met | `(false, nil)` | Identical `(false, nil)` | No change needed. |
 | `HGetAll` on missing key | `(map[string]string{}, nil)` | Identical `(map[string]string{}, nil)` | No change needed. |
 | `MGet` with missing keys | `[]any{"val", nil}` | Identical `[]any{"val", nil}` | No change needed. |
-| `Context` deadline exceeded | Ignored by default (`ContextTimeoutEnabled: false`) | Enforced on command execution (`context.DeadlineExceeded`); Standalone/Sentinel `Dedicate()` pool acquisition uses `context.Background()` | Review tight context deadlines (see [Section 3.3](#33-timeouts-and-context-deadlines)). |
+| `Context` deadline exceeded | Ignored by default (`ContextTimeoutEnabled: false`) | Enforced on command execution (`context.DeadlineExceeded`), except Standalone/Sentinel `Dedicate()` pool waits and concurrent multiplexed dial waits | Review tight context deadlines (see [Section 3.3](#33-timeouts-and-context-deadlines)). |
 
 ### 5.2 Cluster Cross-Slot Panics
 
@@ -1054,7 +1071,7 @@ fmt.Println(n)
 
 ## 6. Sample Application Migration
 
-The snippet below illustrates a realistic service (`OrderService`) migrating its most common production patterns together: hash session scanning (keeping `redis:"..."` tags), cross-slot batch reads via `Pipelined`, optimistic-locking inventory updates via `Watch` + `TxPipelined`, client-side cached catalog reads, Streams (`XAddArgs` / `XReadGroupArgs` by value), and rate limiting via `valkeycompatrate`.
+The snippet below illustrates a realistic service (`OrderService`) migrating its most common production patterns together: hash session scanning (keeping `redis:"..."` tags), cross-slot batch reads via `Pipelined`, optimistic-locking inventory updates via `Watch` + `TxPipelined`, client-side cached catalog reads, Streams (`XAddArgs` / `XReadGroupArgs` by value), and rate limiting via `valkeycompatrate`. Publishing (`AppendOrder`) and consuming (`ConsumeOrder`) are separated so retrying a failed read, handler, or `XAck` never appends a duplicate order entry; handlers should still deduplicate on `order_id` because consumer groups provide at-least-once delivery (failures before or during `XAck` leave the entry pending for redelivery via `XAutoClaim`, and application-level retries of `AppendOrder` after a lost network reply can also append a duplicate entry when using auto-generated stream IDs).
 
 ```go
 package orders
@@ -1115,6 +1132,9 @@ func (s *OrderService) BatchHydrate(ctx context.Context, skus []string) (map[str
 	cmds := make(map[string]*valkeycompat.StringCmd, len(skus))
 	_, err := s.rdb.Pipelined(ctx, func(pipe valkeycompat.Pipeliner) error {
 		for _, sku := range skus {
+			if _, seen := cmds[sku]; seen {
+				continue
+			}
 			cmds[sku] = pipe.Get(ctx, fmt.Sprintf("{%s}:title", sku))
 		}
 		return nil
@@ -1167,17 +1187,30 @@ func (s *OrderService) Checkout(ctx context.Context, sku string, qty int) (int, 
 	return 0, errors.New("checkout retries exhausted")
 }
 
-// AppendAndConsumeOrder passes XAddArgs and XReadGroupArgs by value (no &).
-func (s *OrderService) AppendAndConsumeOrder(ctx context.Context, stream, group, orderID string) (string, error) {
-	if _, err := s.rdb.XAdd(ctx, valkeycompat.XAddArgs{
+// AppendOrder passes XAddArgs by value (no &). Keep publishing separate from
+// consumption so consumer retries never append duplicate stream entries.
+func (s *OrderService) AppendOrder(ctx context.Context, stream, orderID string) (string, error) {
+	return s.rdb.XAdd(ctx, valkeycompat.XAddArgs{
 		Stream: stream,
 		Values: map[string]any{"order_id": orderID},
-	}).Result(); err != nil {
-		return "", err
+	}).Result()
+}
+
+// ConsumeOrder passes XReadGroupArgs by value (no &). Handle orderID
+// idempotently: a failure before or during XAck leaves the entry pending for
+// redelivery (reclaimable via XAutoClaim). Returns valkeycompat.Nil if no
+// message arrives before Block expires.
+func (s *OrderService) ConsumeOrder(
+	ctx context.Context,
+	stream, group, consumer string,
+	handle func(context.Context, string) error,
+) (string, error) {
+	if handle == nil {
+		return "", errors.New("handle callback is required")
 	}
 	res, err := s.rdb.XReadGroup(ctx, valkeycompat.XReadGroupArgs{
 		Group:    group,
-		Consumer: "worker-1",
+		Consumer: consumer,
 		Streams:  []string{stream, ">"},
 		Count:    1,
 		Block:    time.Second,
@@ -1186,13 +1219,20 @@ func (s *OrderService) AppendAndConsumeOrder(ctx context.Context, stream, group,
 		return "", err
 	}
 	if len(res) == 0 || len(res[0].Messages) == 0 {
-		return "", errors.New("xreadgroup returned no messages")
+		return "", valkeycompat.Nil
 	}
 	msg := res[0].Messages[0]
+	orderID, ok := msg.Values["order_id"].(string)
+	if !ok {
+		return "", fmt.Errorf("stream %s message %s missing string order_id", stream, msg.ID)
+	}
+	if err := handle(ctx, orderID); err != nil {
+		return "", err
+	}
 	if err := s.rdb.XAck(ctx, stream, group, msg.ID).Err(); err != nil {
 		return "", err
 	}
-	return fmt.Sprint(msg.Values["order_id"]), nil
+	return orderID, nil
 }
 ```
 
@@ -1273,7 +1313,11 @@ if err != nil && !valkey.IsValkeyNil(err) {
 // 2. Client-side caching with cache hit and TTL inspection:
 cached := native.DoCache(ctx, native.B().Get().Key("user:1").Cache(), time.Minute)
 val, err := cached.ToString()
-if err == nil {
+if valkey.IsValkeyNil(err) {
+	fmt.Println("user:1 not found")
+} else if err != nil {
+	log.Fatal(err)
+} else {
 	fmt.Printf("val=%s cacheHit=%v ttl=%ds\n", val, cached.IsCacheHit(), cached.CacheTTL())
 }
 
@@ -1284,10 +1328,13 @@ if err != nil {
 }
 if msg, ok := m["user:1"]; ok {
 	v, err := msg.ToString()
-	if err != nil && !valkey.IsValkeyNil(err) {
+	if valkey.IsValkeyNil(err) {
+		fmt.Println("user:1 not found")
+	} else if err != nil {
 		log.Fatal(err)
+	} else {
+		fmt.Println(v)
 	}
-	fmt.Println(v)
 }
 
 // 4. Manual pipeline (call Pin() if inspecting cmds[i] after DoMulti recycles them):
@@ -1307,7 +1354,14 @@ for i, resp := range native.DoMulti(ctx, cmds...) {
 }
 
 // 5. Escape hatch for any command not yet on valkeycompat:
-_ = native.Do(ctx, native.B().Arbitrary("OBJECT", "FREQ").Keys("user:1").Build()).Error()
+freq, err := native.Do(ctx, native.B().Arbitrary("OBJECT", "FREQ").Keys("user:1").Build()).AsInt64()
+if valkey.IsValkeyNil(err) {
+	fmt.Println("user:1 not found")
+} else if err != nil {
+	log.Fatal(err)
+} else {
+	fmt.Println("freq:", freq)
+}
 ```
 
 > **Note:** `valkey-go` pools and recycles `Completed` commands inside `Do` and `DoMulti`. Never reuse a `Completed` command across multiple calls, and call `.Pin()` on a command if you need to read `cmd.Commands()` after executing it.
@@ -1321,7 +1375,7 @@ _ = native.Do(ctx, native.B().Arbitrary("OBJECT", "FREQ").Keys("user:1").Build()
 | `NewClient` fails with `NOPERM ... 'client\|tracking'` | Default client-side caching sends `CLIENT TRACKING ON OPTIN` on connect, which the ACL user cannot run. | Grant `+client\|tracking` to the ACL user, or set `ClientOption.DisableCache: true`. |
 | Cluster queries fail with `MOVED <slot> <addr>` | Single `InitAddress` + ACL blocking `cluster\|shards` caused `NewClient` to fall back to standalone mode. | Grant `+cluster\|shards` (and `+cluster\|slots` for older servers) in the ACL policy. |
 | `panic: multi key command with different key slots are not allowed` | Multi-key command (`MGet`, `Del`, `Exists`, `MSet`, `Watch`) crossed hash slots in Cluster mode. | Use `{hash_tag}` keys, switch to `rdb.Pipelined(...)`, or call `valkey.MGet` / `valkey.MGetCache`. |
-| Frequent `context deadline exceeded` right after migration | `go-redis` ignored short `ctx` deadlines (`ContextTimeoutEnabled: false`); `valkey-go` always enforces them. | Increase per-call `context.WithTimeout` budgets to reflect actual network and command latency. |
+| Frequent `context deadline exceeded` right after migration | `go-redis` ignored short `ctx` deadlines (`ContextTimeoutEnabled: false`); `valkey-go` enforces them on command execution. | Increase per-call `context.WithTimeout` budgets to reflect actual network and command latency. |
 | Missing-key checks stop matching | Code compared `err.Error() == "redis: nil"` instead of sentinel identity. | Use `errors.Is(err, valkeycompat.Nil)` or `valkey.IsValkeyNil(err)`. |
 | Server error string checks stop matching | `valkey-go` strips the leading `"ERR "` prefix from server error replies. | Match without the `"ERR "` prefix (or use `valkey.IsValkeyBusyGroup` / `valkey.IsValkeyNoPerm` where applicable). |
 | Subsequent `Watch` fails unexpectedly with `TxFailedErr` (on `v1.0.80`) | An earlier `Watch` callback returned early without `EXEC`, leaving keys watched on the pooled connection. | Upgrade to `main` (`v1.0.81+`), or add `defer tx.Unwatch(ctx)` inside `Watch` callbacks on `v1.0.80`. |
