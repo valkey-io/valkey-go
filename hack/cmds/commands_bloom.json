@@ -91,6 +91,24 @@
         "optional": true
       },
       {
+        "name": "seed",
+        "type": "string",
+        "command": "SEED",
+        "optional": true
+      },
+      {
+        "name": "tightening",
+        "type": "double",
+        "command": "TIGHTENING",
+        "optional": true
+      },
+      {
+        "name": "validatescaleto",
+        "type": "integer",
+        "command": "VALIDATESCALETO",
+        "optional": true
+      },
+      {
         "name": "nocreate",
         "command": "NOCREATE",
         "type": "enum",
@@ -103,14 +121,21 @@
         "optional": true
       },
       {
-        "name": "items",
-        "command": "ITEMS",
-        "type": "enum"
-      },
-      {
-        "name": "item",
-        "type": "string",
-        "multiple": true
+        "name": "",
+        "type": "block",
+        "optional": true,
+        "block": [
+          {
+            "name": "items",
+            "command": "ITEMS",
+            "type": "enum"
+          },
+          {
+            "name": "item",
+            "type": "string",
+            "multiple": true
+          }
+        ]
       }
     ],
     "since": "1.0.0",
@@ -202,7 +227,10 @@
           "SIZE",
           "FILTERS",
           "ITEMS",
-          "EXPANSION"
+          "EXPANSION",
+          "ERROR",
+          "TIGHTENING",
+          "MAXSCALEDCAPACITY"
         ]
       }
     ],

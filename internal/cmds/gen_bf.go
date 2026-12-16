@@ -39,7 +39,7 @@ func (c BfAddKey) Item(item string) BfAddItem {
 type BfCard Incomplete
 
 func (b Builder) BfCard() (c BfCard) {
-	c = BfCard{cs: get(), ks: b.ks}
+	c = BfCard{cs: get(), ks: b.ks, cf: int16(readonly)}
 	c.cs.s = append(c.cs.s, "BF.CARD")
 	return c
 }
@@ -59,6 +59,11 @@ type BfCardKey Incomplete
 func (c BfCardKey) Build() Completed {
 	c.cs.Build()
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+func (c BfCardKey) Cache() Cacheable {
+	c.cs.Build()
+	return Cacheable{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
 
 type BfExists Incomplete
@@ -143,6 +148,21 @@ func (c BfInfoKey) Expansion() BfInfoSingleValueExpansion {
 	return (BfInfoSingleValueExpansion)(c)
 }
 
+func (c BfInfoKey) Error() BfInfoSingleValueError {
+	c.cs.s = append(c.cs.s, "ERROR")
+	return (BfInfoSingleValueError)(c)
+}
+
+func (c BfInfoKey) Tightening() BfInfoSingleValueTightening {
+	c.cs.s = append(c.cs.s, "TIGHTENING")
+	return (BfInfoSingleValueTightening)(c)
+}
+
+func (c BfInfoKey) Maxscaledcapacity() BfInfoSingleValueMaxscaledcapacity {
+	c.cs.s = append(c.cs.s, "MAXSCALEDCAPACITY")
+	return (BfInfoSingleValueMaxscaledcapacity)(c)
+}
+
 func (c BfInfoKey) Build() Completed {
 	c.cs.Build()
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
@@ -161,6 +181,18 @@ func (c BfInfoSingleValueCapacity) Build() Completed {
 }
 
 func (c BfInfoSingleValueCapacity) Cache() Cacheable {
+	c.cs.Build()
+	return Cacheable{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type BfInfoSingleValueError Incomplete
+
+func (c BfInfoSingleValueError) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+func (c BfInfoSingleValueError) Cache() Cacheable {
 	c.cs.Build()
 	return Cacheable{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
@@ -201,6 +233,18 @@ func (c BfInfoSingleValueItems) Cache() Cacheable {
 	return Cacheable{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
 
+type BfInfoSingleValueMaxscaledcapacity Incomplete
+
+func (c BfInfoSingleValueMaxscaledcapacity) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+func (c BfInfoSingleValueMaxscaledcapacity) Cache() Cacheable {
+	c.cs.Build()
+	return Cacheable{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
 type BfInfoSingleValueSize Incomplete
 
 func (c BfInfoSingleValueSize) Build() Completed {
@@ -209,6 +253,18 @@ func (c BfInfoSingleValueSize) Build() Completed {
 }
 
 func (c BfInfoSingleValueSize) Cache() Cacheable {
+	c.cs.Build()
+	return Cacheable{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type BfInfoSingleValueTightening Incomplete
+
+func (c BfInfoSingleValueTightening) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+func (c BfInfoSingleValueTightening) Cache() Cacheable {
 	c.cs.Build()
 	return Cacheable{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
@@ -243,6 +299,21 @@ func (c BfInsertCapacity) Expansion(expansion int64) BfInsertExpansion {
 	return (BfInsertExpansion)(c)
 }
 
+func (c BfInsertCapacity) Seed(seed string) BfInsertSeed {
+	c.cs.s = append(c.cs.s, "SEED", seed)
+	return (BfInsertSeed)(c)
+}
+
+func (c BfInsertCapacity) Tightening(tightening float64) BfInsertTightening {
+	c.cs.s = append(c.cs.s, "TIGHTENING", strconv.FormatFloat(tightening, 'f', -1, 64))
+	return (BfInsertTightening)(c)
+}
+
+func (c BfInsertCapacity) Validatescaleto(validatescaleto int64) BfInsertValidatescaleto {
+	c.cs.s = append(c.cs.s, "VALIDATESCALETO", strconv.FormatInt(validatescaleto, 10))
+	return (BfInsertValidatescaleto)(c)
+}
+
 func (c BfInsertCapacity) Nocreate() BfInsertNocreate {
 	c.cs.s = append(c.cs.s, "NOCREATE")
 	return (BfInsertNocreate)(c)
@@ -258,11 +329,31 @@ func (c BfInsertCapacity) Items() BfInsertItems {
 	return (BfInsertItems)(c)
 }
 
+func (c BfInsertCapacity) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
 type BfInsertError Incomplete
 
 func (c BfInsertError) Expansion(expansion int64) BfInsertExpansion {
 	c.cs.s = append(c.cs.s, "EXPANSION", strconv.FormatInt(expansion, 10))
 	return (BfInsertExpansion)(c)
+}
+
+func (c BfInsertError) Seed(seed string) BfInsertSeed {
+	c.cs.s = append(c.cs.s, "SEED", seed)
+	return (BfInsertSeed)(c)
+}
+
+func (c BfInsertError) Tightening(tightening float64) BfInsertTightening {
+	c.cs.s = append(c.cs.s, "TIGHTENING", strconv.FormatFloat(tightening, 'f', -1, 64))
+	return (BfInsertTightening)(c)
+}
+
+func (c BfInsertError) Validatescaleto(validatescaleto int64) BfInsertValidatescaleto {
+	c.cs.s = append(c.cs.s, "VALIDATESCALETO", strconv.FormatInt(validatescaleto, 10))
+	return (BfInsertValidatescaleto)(c)
 }
 
 func (c BfInsertError) Nocreate() BfInsertNocreate {
@@ -280,7 +371,27 @@ func (c BfInsertError) Items() BfInsertItems {
 	return (BfInsertItems)(c)
 }
 
+func (c BfInsertError) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
 type BfInsertExpansion Incomplete
+
+func (c BfInsertExpansion) Seed(seed string) BfInsertSeed {
+	c.cs.s = append(c.cs.s, "SEED", seed)
+	return (BfInsertSeed)(c)
+}
+
+func (c BfInsertExpansion) Tightening(tightening float64) BfInsertTightening {
+	c.cs.s = append(c.cs.s, "TIGHTENING", strconv.FormatFloat(tightening, 'f', -1, 64))
+	return (BfInsertTightening)(c)
+}
+
+func (c BfInsertExpansion) Validatescaleto(validatescaleto int64) BfInsertValidatescaleto {
+	c.cs.s = append(c.cs.s, "VALIDATESCALETO", strconv.FormatInt(validatescaleto, 10))
+	return (BfInsertValidatescaleto)(c)
+}
 
 func (c BfInsertExpansion) Nocreate() BfInsertNocreate {
 	c.cs.s = append(c.cs.s, "NOCREATE")
@@ -295,6 +406,11 @@ func (c BfInsertExpansion) Nonscaling() BfInsertNonscaling {
 func (c BfInsertExpansion) Items() BfInsertItems {
 	c.cs.s = append(c.cs.s, "ITEMS")
 	return (BfInsertItems)(c)
+}
+
+func (c BfInsertExpansion) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
 
 type BfInsertItem Incomplete
@@ -333,6 +449,21 @@ func (c BfInsertKey) Expansion(expansion int64) BfInsertExpansion {
 	return (BfInsertExpansion)(c)
 }
 
+func (c BfInsertKey) Seed(seed string) BfInsertSeed {
+	c.cs.s = append(c.cs.s, "SEED", seed)
+	return (BfInsertSeed)(c)
+}
+
+func (c BfInsertKey) Tightening(tightening float64) BfInsertTightening {
+	c.cs.s = append(c.cs.s, "TIGHTENING", strconv.FormatFloat(tightening, 'f', -1, 64))
+	return (BfInsertTightening)(c)
+}
+
+func (c BfInsertKey) Validatescaleto(validatescaleto int64) BfInsertValidatescaleto {
+	c.cs.s = append(c.cs.s, "VALIDATESCALETO", strconv.FormatInt(validatescaleto, 10))
+	return (BfInsertValidatescaleto)(c)
+}
+
 func (c BfInsertKey) Nocreate() BfInsertNocreate {
 	c.cs.s = append(c.cs.s, "NOCREATE")
 	return (BfInsertNocreate)(c)
@@ -348,6 +479,11 @@ func (c BfInsertKey) Items() BfInsertItems {
 	return (BfInsertItems)(c)
 }
 
+func (c BfInsertKey) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
 type BfInsertNocreate Incomplete
 
 func (c BfInsertNocreate) Nonscaling() BfInsertNonscaling {
@@ -360,11 +496,102 @@ func (c BfInsertNocreate) Items() BfInsertItems {
 	return (BfInsertItems)(c)
 }
 
+func (c BfInsertNocreate) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
 type BfInsertNonscaling Incomplete
 
 func (c BfInsertNonscaling) Items() BfInsertItems {
 	c.cs.s = append(c.cs.s, "ITEMS")
 	return (BfInsertItems)(c)
+}
+
+func (c BfInsertNonscaling) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type BfInsertSeed Incomplete
+
+func (c BfInsertSeed) Tightening(tightening float64) BfInsertTightening {
+	c.cs.s = append(c.cs.s, "TIGHTENING", strconv.FormatFloat(tightening, 'f', -1, 64))
+	return (BfInsertTightening)(c)
+}
+
+func (c BfInsertSeed) Validatescaleto(validatescaleto int64) BfInsertValidatescaleto {
+	c.cs.s = append(c.cs.s, "VALIDATESCALETO", strconv.FormatInt(validatescaleto, 10))
+	return (BfInsertValidatescaleto)(c)
+}
+
+func (c BfInsertSeed) Nocreate() BfInsertNocreate {
+	c.cs.s = append(c.cs.s, "NOCREATE")
+	return (BfInsertNocreate)(c)
+}
+
+func (c BfInsertSeed) Nonscaling() BfInsertNonscaling {
+	c.cs.s = append(c.cs.s, "NONSCALING")
+	return (BfInsertNonscaling)(c)
+}
+
+func (c BfInsertSeed) Items() BfInsertItems {
+	c.cs.s = append(c.cs.s, "ITEMS")
+	return (BfInsertItems)(c)
+}
+
+func (c BfInsertSeed) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type BfInsertTightening Incomplete
+
+func (c BfInsertTightening) Validatescaleto(validatescaleto int64) BfInsertValidatescaleto {
+	c.cs.s = append(c.cs.s, "VALIDATESCALETO", strconv.FormatInt(validatescaleto, 10))
+	return (BfInsertValidatescaleto)(c)
+}
+
+func (c BfInsertTightening) Nocreate() BfInsertNocreate {
+	c.cs.s = append(c.cs.s, "NOCREATE")
+	return (BfInsertNocreate)(c)
+}
+
+func (c BfInsertTightening) Nonscaling() BfInsertNonscaling {
+	c.cs.s = append(c.cs.s, "NONSCALING")
+	return (BfInsertNonscaling)(c)
+}
+
+func (c BfInsertTightening) Items() BfInsertItems {
+	c.cs.s = append(c.cs.s, "ITEMS")
+	return (BfInsertItems)(c)
+}
+
+func (c BfInsertTightening) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type BfInsertValidatescaleto Incomplete
+
+func (c BfInsertValidatescaleto) Nocreate() BfInsertNocreate {
+	c.cs.s = append(c.cs.s, "NOCREATE")
+	return (BfInsertNocreate)(c)
+}
+
+func (c BfInsertValidatescaleto) Nonscaling() BfInsertNonscaling {
+	c.cs.s = append(c.cs.s, "NONSCALING")
+	return (BfInsertNonscaling)(c)
+}
+
+func (c BfInsertValidatescaleto) Items() BfInsertItems {
+	c.cs.s = append(c.cs.s, "ITEMS")
+	return (BfInsertItems)(c)
+}
+
+func (c BfInsertValidatescaleto) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
 
 type BfLoadchunk Incomplete
