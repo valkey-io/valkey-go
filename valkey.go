@@ -36,6 +36,10 @@ const (
 	// This provides context cancellation support even when the buffer is full
 	// but is slower than QueueTypeRing and requires more memory
 	queueTypeFlowBuffer = "flowbuffer"
+	// queueTypeAdaptive uses a bounded chunked queue that starts small (16 slots)
+	// and grows/shrinks on demand up to 2^RingScaleEachConn while honoring ctx.Done()
+	// when full.
+	queueTypeAdaptive = "adaptive"
 )
 
 var (
@@ -211,6 +215,12 @@ type ClientOption struct {
 	// Reducing this value can reduce the memory consumption of each connection at the cost of potential throughput degradation.
 	// Values smaller than 8 are typically not recommended.
 	RingScaleEachConn int
+
+	// AdaptiveQueue enables the workload-adaptive chunked command pipeline queue
+	// instead of pre-allocating a fixed 2^RingScaleEachConn ring per connection.
+	// Connections start with 16 slots and grow on demand up to 2^RingScaleEachConn,
+	// releasing idle chunks after inactivity and honoring ctx.Done() when full.
+	AdaptiveQueue bool
 
 	// ReadBufferEachConn is the size of the bufio.NewReaderSize for each connection, default to DefaultReadBuffer (0.5 MiB).
 	ReadBufferEachConn int
