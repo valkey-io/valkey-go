@@ -8,8 +8,8 @@ replace github.com/valkey-io/valkey-go/valkeyotel => ../valkeyotel
 
 require (
 	github.com/google/uuid v1.6.0
-	github.com/valkey-io/valkey-go v1.0.80
-	github.com/valkey-io/valkey-go/valkeyotel v1.0.80
+	github.com/valkey-io/valkey-go v1.0.81
+	github.com/valkey-io/valkey-go/valkeyotel v1.0.81
 	go.opentelemetry.io/contrib/detectors/gcp v1.47.0
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc v1.47.0

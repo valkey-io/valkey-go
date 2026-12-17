@@ -8,8 +8,8 @@ replace (
 )
 
 require (
-	github.com/valkey-io/valkey-go v1.0.80
-	github.com/valkey-io/valkey-go/valkeygcp v1.0.80
+	github.com/valkey-io/valkey-go v1.0.81
+	github.com/valkey-io/valkey-go/valkeygcp v1.0.81
 	golang.org/x/oauth2 v0.38.0
 )
 
