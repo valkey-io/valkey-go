@@ -12,6 +12,19 @@
     "since": "6.0.0",
     "group": "server"
   },
+  "ACL DELROLE": {
+    "summary": "Deletes one or more ACL roles. Fails if any role is assigned to a user.",
+    "complexity": "O(N). Where N is the number of roles to delete.",
+    "arguments": [
+      {
+        "name": "rolename",
+        "type": "string",
+        "multiple": true
+      }
+    ],
+    "since": "9.2.0",
+    "group": "server"
+  },
   "ACL DELUSER": {
     "summary": "Remove the specified ACL users and the associated rules",
     "complexity": "O(1) amortized time considering the typical user.",
@@ -23,6 +36,12 @@
       }
     ],
     "since": "6.0.0",
+    "group": "server"
+  },
+  "ACL DIGEST": {
+    "summary": "Returns a fingerprint of the ACL rules currently in effect.",
+    "complexity": "O(N). Where N is the number of configured users and roles.",
+    "since": "9.2.0",
     "group": "server"
   },
   "ACL DRYRUN": {
@@ -55,6 +74,18 @@
       }
     ],
     "since": "6.0.0",
+    "group": "server"
+  },
+  "ACL GETROLE": {
+    "summary": "Returns the ACL rules of an ACL role.",
+    "complexity": "O(N). Where N is the number of rules defined for the role.",
+    "arguments": [
+      {
+        "name": "rolename",
+        "type": "string"
+      }
+    ],
+    "since": "9.2.0",
     "group": "server"
   },
   "ACL GETUSER": {
@@ -113,10 +144,34 @@
     "since": "6.0.0",
     "group": "server"
   },
+  "ACL ROLES": {
+    "summary": "Lists all ACL roles.",
+    "complexity": "O(N). Where N is the number of configured roles.",
+    "since": "9.2.0",
+    "group": "server"
+  },
   "ACL SAVE": {
     "summary": "Save the current ACL rules in the configured ACL file",
     "complexity": "O(N). Where N is the number of configured users.",
     "since": "6.0.0",
+    "group": "server"
+  },
+  "ACL SETROLE": {
+    "summary": "Creates and modifies an ACL role and its rules.",
+    "complexity": "O(N+M*C). Where N is the number of rules provided, M the number of users in the role and C the number of connected clients.",
+    "arguments": [
+      {
+        "name": "rolename",
+        "type": "string"
+      },
+      {
+        "name": "rule",
+        "type": "string",
+        "multiple": true,
+        "optional": true
+      }
+    ],
+    "since": "9.2.0",
     "group": "server"
   },
   "ACL SETUSER": {
@@ -1836,6 +1891,19 @@
       }
     ],
     "since": "2.0.0",
+    "group": "server"
+  },
+  "CONFIG INFO": {
+    "summary": "Returns information about configuration parameters matching the given patterns.",
+    "complexity": "O(N) when N is the number of configuration parameters provided",
+    "arguments": [
+      {
+        "name": "pattern",
+        "type": "string",
+        "multiple": true
+      }
+    ],
+    "since": "9.2.0",
     "group": "server"
   },
   "CONFIG RESETSTAT": {
@@ -5762,6 +5830,12 @@
           "SYNC",
           "NO"
         ]
+      },
+      {
+        "name": "engine",
+        "type": "string",
+        "optional": true,
+        "since": "9.1.0"
       }
     ],
     "since": "3.2.0",
@@ -6062,6 +6136,13 @@
         "name": "safe",
         "type": "pure-token",
         "token": "SAFE",
+        "optional": true,
+        "since": "9.0.0"
+      },
+      {
+        "name": "failover",
+        "type": "pure-token",
+        "token": "FAILOVER",
         "optional": true,
         "since": "9.0.0"
       },

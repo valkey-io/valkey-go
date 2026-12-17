@@ -29,6 +29,31 @@ func (c AclCatCategoryname) Build() Completed {
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
 
+type AclDelrole Incomplete
+
+func (b Builder) AclDelrole() (c AclDelrole) {
+	c = AclDelrole{cs: get(), ks: b.ks}
+	c.cs.s = append(c.cs.s, "ACL", "DELROLE")
+	return c
+}
+
+func (c AclDelrole) Rolename(rolename ...string) AclDelroleRolename {
+	c.cs.s = append(c.cs.s, rolename...)
+	return (AclDelroleRolename)(c)
+}
+
+type AclDelroleRolename Incomplete
+
+func (c AclDelroleRolename) Rolename(rolename ...string) AclDelroleRolename {
+	c.cs.s = append(c.cs.s, rolename...)
+	return c
+}
+
+func (c AclDelroleRolename) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
 type AclDeluser Incomplete
 
 func (b Builder) AclDeluser() (c AclDeluser) {
@@ -50,6 +75,19 @@ func (c AclDeluserUsername) Username(username ...string) AclDeluserUsername {
 }
 
 func (c AclDeluserUsername) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type AclDigest Incomplete
+
+func (b Builder) AclDigest() (c AclDigest) {
+	c = AclDigest{cs: get(), ks: b.ks}
+	c.cs.s = append(c.cs.s, "ACL", "DIGEST")
+	return c
+}
+
+func (c AclDigest) Build() Completed {
 	c.cs.Build()
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
@@ -119,6 +157,26 @@ func (c AclGenpass) Build() Completed {
 type AclGenpassBits Incomplete
 
 func (c AclGenpassBits) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type AclGetrole Incomplete
+
+func (b Builder) AclGetrole() (c AclGetrole) {
+	c = AclGetrole{cs: get(), ks: b.ks}
+	c.cs.s = append(c.cs.s, "ACL", "GETROLE")
+	return c
+}
+
+func (c AclGetrole) Rolename(rolename string) AclGetroleRolename {
+	c.cs.s = append(c.cs.s, rolename)
+	return (AclGetroleRolename)(c)
+}
+
+type AclGetroleRolename Incomplete
+
+func (c AclGetroleRolename) Build() Completed {
 	c.cs.Build()
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
@@ -219,6 +277,19 @@ func (c AclLogCountReset) Build() Completed {
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
 
+type AclRoles Incomplete
+
+func (b Builder) AclRoles() (c AclRoles) {
+	c = AclRoles{cs: get(), ks: b.ks}
+	c.cs.s = append(c.cs.s, "ACL", "ROLES")
+	return c
+}
+
+func (c AclRoles) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
 type AclSave Incomplete
 
 func (b Builder) AclSave() (c AclSave) {
@@ -228,6 +299,43 @@ func (b Builder) AclSave() (c AclSave) {
 }
 
 func (c AclSave) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type AclSetrole Incomplete
+
+func (b Builder) AclSetrole() (c AclSetrole) {
+	c = AclSetrole{cs: get(), ks: b.ks}
+	c.cs.s = append(c.cs.s, "ACL", "SETROLE")
+	return c
+}
+
+func (c AclSetrole) Rolename(rolename string) AclSetroleRolename {
+	c.cs.s = append(c.cs.s, rolename)
+	return (AclSetroleRolename)(c)
+}
+
+type AclSetroleRolename Incomplete
+
+func (c AclSetroleRolename) Rule(rule ...string) AclSetroleRule {
+	c.cs.s = append(c.cs.s, rule...)
+	return (AclSetroleRule)(c)
+}
+
+func (c AclSetroleRolename) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type AclSetroleRule Incomplete
+
+func (c AclSetroleRule) Rule(rule ...string) AclSetroleRule {
+	c.cs.s = append(c.cs.s, rule...)
+	return c
+}
+
+func (c AclSetroleRule) Build() Completed {
 	c.cs.Build()
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
@@ -563,6 +671,31 @@ func (c ConfigGetParameter) Parameter(parameter ...string) ConfigGetParameter {
 }
 
 func (c ConfigGetParameter) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type ConfigInfo Incomplete
+
+func (b Builder) ConfigInfo() (c ConfigInfo) {
+	c = ConfigInfo{cs: get(), ks: b.ks}
+	c.cs.s = append(c.cs.s, "CONFIG", "INFO")
+	return c
+}
+
+func (c ConfigInfo) Pattern(pattern ...string) ConfigInfoPattern {
+	c.cs.s = append(c.cs.s, pattern...)
+	return (ConfigInfoPattern)(c)
+}
+
+type ConfigInfoPattern Incomplete
+
+func (c ConfigInfoPattern) Pattern(pattern ...string) ConfigInfoPattern {
+	c.cs.s = append(c.cs.s, pattern...)
+	return c
+}
+
+func (c ConfigInfoPattern) Build() Completed {
 	c.cs.Build()
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
@@ -1663,6 +1796,11 @@ func (c Shutdown) Safe() ShutdownSafe {
 	return (ShutdownSafe)(c)
 }
 
+func (c Shutdown) Failover() ShutdownFailover {
+	c.cs.s = append(c.cs.s, "FAILOVER")
+	return (ShutdownFailover)(c)
+}
+
 func (c Shutdown) Abort() ShutdownAbort {
 	c.cs.s = append(c.cs.s, "ABORT")
 	return (ShutdownAbort)(c)
@@ -1680,11 +1818,28 @@ func (c ShutdownAbort) Build() Completed {
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
 
+type ShutdownFailover Incomplete
+
+func (c ShutdownFailover) Abort() ShutdownAbort {
+	c.cs.s = append(c.cs.s, "ABORT")
+	return (ShutdownAbort)(c)
+}
+
+func (c ShutdownFailover) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
 type ShutdownForce Incomplete
 
 func (c ShutdownForce) Safe() ShutdownSafe {
 	c.cs.s = append(c.cs.s, "SAFE")
 	return (ShutdownSafe)(c)
+}
+
+func (c ShutdownForce) Failover() ShutdownFailover {
+	c.cs.s = append(c.cs.s, "FAILOVER")
+	return (ShutdownFailover)(c)
 }
 
 func (c ShutdownForce) Abort() ShutdownAbort {
@@ -1709,6 +1864,11 @@ func (c ShutdownNow) Safe() ShutdownSafe {
 	return (ShutdownSafe)(c)
 }
 
+func (c ShutdownNow) Failover() ShutdownFailover {
+	c.cs.s = append(c.cs.s, "FAILOVER")
+	return (ShutdownFailover)(c)
+}
+
 func (c ShutdownNow) Abort() ShutdownAbort {
 	c.cs.s = append(c.cs.s, "ABORT")
 	return (ShutdownAbort)(c)
@@ -1720,6 +1880,11 @@ func (c ShutdownNow) Build() Completed {
 }
 
 type ShutdownSafe Incomplete
+
+func (c ShutdownSafe) Failover() ShutdownFailover {
+	c.cs.s = append(c.cs.s, "FAILOVER")
+	return (ShutdownFailover)(c)
+}
 
 func (c ShutdownSafe) Abort() ShutdownAbort {
 	c.cs.s = append(c.cs.s, "ABORT")
@@ -1748,6 +1913,11 @@ func (c ShutdownSaveModeNosave) Safe() ShutdownSafe {
 	return (ShutdownSafe)(c)
 }
 
+func (c ShutdownSaveModeNosave) Failover() ShutdownFailover {
+	c.cs.s = append(c.cs.s, "FAILOVER")
+	return (ShutdownFailover)(c)
+}
+
 func (c ShutdownSaveModeNosave) Abort() ShutdownAbort {
 	c.cs.s = append(c.cs.s, "ABORT")
 	return (ShutdownAbort)(c)
@@ -1773,6 +1943,11 @@ func (c ShutdownSaveModeSave) Force() ShutdownForce {
 func (c ShutdownSaveModeSave) Safe() ShutdownSafe {
 	c.cs.s = append(c.cs.s, "SAFE")
 	return (ShutdownSafe)(c)
+}
+
+func (c ShutdownSaveModeSave) Failover() ShutdownFailover {
+	c.cs.s = append(c.cs.s, "FAILOVER")
+	return (ShutdownFailover)(c)
 }
 
 func (c ShutdownSaveModeSave) Abort() ShutdownAbort {
