@@ -12584,6 +12584,48 @@ func TestClusterClientSendToReplicasConnsSurviveFailover(t *testing.T) {
 	}
 }
 
+func TestClusterNoSlotRefreshCap(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	var refreshes atomic.Int32
+	m := &mockConn{DoFn: func(cmd Completed) ValkeyResult {
+		if cmd.Commands()[0] == "CLUSTER" {
+			refreshes.Add(1)
+			return singleSlotResp
+		}
+		return ValkeyResult{}
+	}}
+	client, err := newClusterClient(
+		&ClientOption{
+			InitAddress:   []string{":0"},
+			ClusterOption: ClusterOption{PreferInitAddressRefresh: true},
+		},
+		func(dst string, opt *ClientOption) conn { return m },
+		newRetryer(defaultRetryDelayFn),
+	)
+	if err != nil {
+		t.Fatalf("unexpected err %v", err)
+	}
+	defer client.Close()
+
+	before := refreshes.Load()
+	for range 20 {
+		if err := client.Do(context.Background(), client.B().Get().Key("a").Build()).Error(); err != ErrNoSlot {
+			t.Fatalf("unexpected err %v", err)
+		}
+	}
+	if delta := refreshes.Load() - before; delta != 1 {
+		t.Fatalf("expected 1 refresh for 20 ErrNoSlot requests, got %d", delta)
+	}
+
+	time.Sleep(noSlotRetryInterval + 20*time.Millisecond)
+	if err := client.Do(context.Background(), client.B().Get().Key("a").Build()).Error(); err != ErrNoSlot {
+		t.Fatalf("unexpected err %v", err)
+	}
+	if delta := refreshes.Load() - before; delta != 2 {
+		t.Fatalf("expected 2 refreshes after noSlotRetryInterval, got %d", delta)
+	}
+}
+
 type testShardNode struct {
 	endpoint string
 	role     string
