@@ -300,6 +300,47 @@ var _ = Describe("Valkeycompatrate", func() {
 			Expect(res.ResetAfter).To(BeNumerically("~", 999*time.Millisecond, 60*time.Millisecond))
 		})
 
+		It("preserves fractional refill progress on partial AllowAtMost grants", func() {
+			limit := valkeycompatrate.Limit{
+				Rate:   1,
+				Period: time.Second,
+				Burst:  5,
+			}
+
+			// Leave 1 full token remaining (TAT = now + 4s, burst_offset = 5s).
+			res, err := limiter.AllowN(ctx, testID, limit, 4)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(res.Allowed).To(Equal(4))
+			Expect(res.Remaining).To(Equal(1))
+
+			// Wait 500ms so ~1.5 tokens are available.
+			time.Sleep(500 * time.Millisecond)
+
+			// Request 5 tokens: only 1 whole token can be granted, and the ~0.5
+			// fractional token must remain credited toward the next refill.
+			res, err = limiter.AllowAtMost(ctx, testID, limit, 5)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(res.Allowed).To(Equal(1))
+			Expect(res.Remaining).To(Equal(0))
+			Expect(res.RetryAfter).To(Equal(time.Duration(-1)))
+			Expect(res.ResetAfter).To(BeNumerically(">", 4*time.Second))
+			Expect(res.ResetAfter).To(BeNumerically("<", 4750*time.Millisecond))
+
+			// Immediately after, the next token should be ~500ms away, not a full 1s.
+			res, err = limiter.Allow(ctx, testID, limit)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(res.Allowed).To(Equal(0))
+			Expect(res.RetryAfter).To(BeNumerically("<", 750*time.Millisecond))
+
+			// After another 650ms (~1.15s total), the preserved fractional credit
+			// must have crossed a full token.
+			time.Sleep(650 * time.Millisecond)
+			res, err = limiter.Allow(ctx, testID, limit)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(res.Allowed).To(Equal(1))
+			Expect(res.RetryAfter).To(Equal(time.Duration(-1)))
+		})
+
 		It("peeks without consumption when increment is zero in AllowAtMost", func() {
 			limit := valkeycompatrate.PerSecond(10)
 

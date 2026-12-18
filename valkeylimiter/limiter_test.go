@@ -1112,6 +1112,53 @@ var _ = Describe("RateLimiter", func() {
 			Expect(res5.Remaining).To(Equal(int64(9)))
 			Expect(res5.Granted).To(Equal(int64(1)))
 		})
+
+		It("preserves fractional refill progress on partial AllowAtMost grants", func() {
+			limiter := getLiveRateLimiter(1, time.Second, 5)
+			if limiter == nil {
+				Skip("cannot connect to live Valkey/Redis instance")
+			}
+			defer limiter.Close()
+
+			ctx := context.Background()
+			testId := fmt.Sprintf("user-partial-frac-%d", time.Now().UnixNano())
+			defer func() { _ = limiter.Reset(ctx, testId) }()
+
+			// Leave 2 full tokens remaining (TAT = now + 3s, burst_offset = 5s).
+			res1, err := limiter.AllowN(ctx, testId, 3)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(res1.Allowed).To(BeTrue())
+			Expect(res1.Remaining).To(Equal(int64(2)))
+
+			// Wait 500ms so ~2.5 tokens are available.
+			time.Sleep(500 * time.Millisecond)
+
+			// Request 5 tokens: only 2 whole tokens can be granted, and the ~0.5
+			// fractional token must remain credited toward the next refill.
+			res2, err := limiter.AllowAtMost(ctx, testId, 5)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(res2.Allowed).To(BeTrue())
+			Expect(res2.Granted).To(Equal(int64(2)))
+			Expect(res2.Remaining).To(Equal(int64(0)))
+			Expect(res2.RetryAfter).To(Equal(time.Duration(-1)))
+			Expect(res2.ResetAfter).To(BeNumerically(">", 4*time.Second))
+			Expect(res2.ResetAfter).To(BeNumerically("<", 4750*time.Millisecond))
+
+			// Immediately after, the next token should be ~500ms away, not a full 1s.
+			res3, err := limiter.Allow(ctx, testId)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(res3.Allowed).To(BeFalse())
+			Expect(res3.RetryAfter).To(BeNumerically("<", 750*time.Millisecond))
+
+			// After another 650ms (~1.15s total), the preserved fractional credit
+			// must have crossed a full token.
+			time.Sleep(650 * time.Millisecond)
+			res4, err := limiter.Allow(ctx, testId)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(res4.Allowed).To(BeTrue())
+			Expect(res4.Granted).To(Equal(int64(1)))
+			Expect(res4.RetryAfter).To(Equal(time.Duration(-1)))
+		})
 	})
 
 	Describe("High Concurrency Contention", func() {
