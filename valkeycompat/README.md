@@ -1,53 +1,29 @@
-## Go-redis like API Adapter
+# valkeycompat: go-redis Compatible API Adapter
 
-Though it is easier to know what command will be sent to valkey at first glance if the command is constructed by the command builder,
-users may sometimes feel it too verbose to write.
+[![Go Reference](https://pkg.go.dev/badge/github.com/valkey-io/valkey-go/valkeycompat.svg)](https://pkg.go.dev/github.com/valkey-io/valkey-go/valkeycompat)
 
-For users who don't like the command builder, `valkeycompat.Adapter`, contributed mainly by [@418Coffee](https://github.com/418Coffee), is an alternative.
-It is a high-level API that is close to go-redis's `Cmdable` interface.
+Though the native [`valkey-go`](https://github.com/valkey-io/valkey-go) command builder makes it explicit which command is sent to Valkey, teams migrating from `go-redis` or preferring a higher-level interface can use `valkeycompat`.
 
-### Migrating from go-redis
+`valkeycompat.NewAdapter`, contributed mainly by [@418Coffee](https://github.com/418Coffee), wraps a `valkey.Client` and returns a `valkeycompat.Cmdable` interface that closely matches `go-redis`'s `Cmdable` API.
 
-You can also try adapting `valkey` with existing go-redis code by replacing go-redis's `UniversalClient` with `valkeycompat.Adapter`.
+## Migrating from go-redis
 
-### Client side caching example
+For a complete, end-to-end guide covering Standalone, Cluster, Sentinel, TLS, pipelines, transactions, Pub/Sub, client-side caching, `valkeycompatrate`, `valkeycompatmock`, OpenTelemetry, Memorystore for Valkey, behavioral differences, panic sites, and direct `go-redis` v8 migration, see the **[go-redis to valkey-go Migration Guide](./MIGRATION.md)**.
 
-To use client side caching with `valkeycompat.Adapter`, chain `Cache(ttl)` call in front of supported command.
+## Examples
 
-```golang
-package main
+### Client-Side Caching
 
-import (
-	"context"
-	"time"
-	"github.com/valkey-io/valkey-go"
-	"github.com/valkey-io/valkey-go/valkeycompat"
-)
+To use RESP3 server-assisted client-side caching with `valkeycompat`, chain `Cache(ttl)` in front of any supported read-only command:
 
-func main() {
-	ctx := context.Background()
-	client, err := valkey.NewClient(valkey.ClientOption{InitAddress: []string{"127.0.0.1:6379"}})
-	if err != nil {
-		panic(err)
-	}
-	defer client.Close()
-
-	compat := valkeycompat.NewAdapter(client)
-	ok, _ := compat.SetNX(ctx, "key", "val", time.Second).Result()
-
-	// with client side caching
-	res, _ := compat.Cache(time.Second).Get(ctx, "key").Result()
-}
-```
-
-### Pipeline example
-
-```golang
+```go
 package main
 
 import (
 	"context"
 	"fmt"
+	"time"
+
 	"github.com/valkey-io/valkey-go"
 	"github.com/valkey-io/valkey-go/valkeycompat"
 )
@@ -61,29 +37,68 @@ func main() {
 	defer client.Close()
 
 	rdb := valkeycompat.NewAdapter(client)
-	cmds, err := rdb.Pipelined(ctx, func(pipe valkeycompat.Pipeliner) error {
-		for i := 0; i < 100; i++ {
-			pipe.Set(ctx, fmt.Sprintf("key%d", i), i, 0)
-			pipe.Get(ctx, fmt.Sprintf("key%d", i))
+	if _, err := rdb.SetNX(ctx, "key", "val", time.Second).Result(); err != nil {
+		panic(err)
+	}
+
+	// With client-side caching:
+	res, err := rdb.Cache(time.Second).Get(ctx, "key").Result()
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(res)
+}
+```
+
+### Pipeline
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/valkey-io/valkey-go"
+	"github.com/valkey-io/valkey-go/valkeycompat"
+)
+
+func main() {
+	ctx := context.Background()
+	client, err := valkey.NewClient(valkey.ClientOption{InitAddress: []string{"127.0.0.1:6379"}})
+	if err != nil {
+		panic(err)
+	}
+	defer client.Close()
+
+	rdb := valkeycompat.NewAdapter(client)
+	var gets []*valkeycompat.StringCmd
+	_, err = rdb.Pipelined(ctx, func(pipe valkeycompat.Pipeliner) error {
+		for i := range 100 {
+			key := fmt.Sprintf("key%d", i)
+			pipe.Set(ctx, key, i, 0)
+			gets = append(gets, pipe.Get(ctx, key))
 		}
 		return nil
 	})
 	if err != nil {
 		panic(err)
 	}
-	for _, cmd := range cmds {
-		fmt.Println(cmd.(*valkeycompat.StringCmd).Val())
+	for _, cmd := range gets {
+		fmt.Println(cmd.Val())
 	}
 }
 ```
 
-### Transaction example
+### Transaction (`Watch` + `TxPipelined`)
 
-```golang
+```go
 package main
 
 import (
 	"context"
+	"errors"
+
 	"github.com/valkey-io/valkey-go"
 	"github.com/valkey-io/valkey-go/valkeycompat"
 )
@@ -100,10 +115,10 @@ func main() {
 	rdb := valkeycompat.NewAdapter(client)
 	txf := func(tx valkeycompat.Tx) error {
 		n, err := tx.Get(ctx, key).Int()
-		if err != nil && err != valkeycompat.Nil {
+		if err != nil && !errors.Is(err, valkeycompat.Nil) {
 			return err
 		}
-		// Operation is committed only if the watched keys remain unchanged.
+		// Committed only if the watched keys remain unchanged.
 		_, err = tx.TxPipelined(ctx, func(pipe valkeycompat.Pipeliner) error {
 			pipe.Set(ctx, key, n+1, 0)
 			return nil
@@ -114,7 +129,8 @@ func main() {
 		err := rdb.Watch(ctx, txf, key)
 		if err == nil {
 			break
-		} else if err == valkeycompat.TxFailedErr {
+		}
+		if errors.Is(err, valkeycompat.TxFailedErr) {
 			// Optimistic lock lost. Retry if the key has been changed.
 			continue
 		}
@@ -123,18 +139,18 @@ func main() {
 }
 ```
 
+### Pub/Sub
 
-### PubSub example
-
-```golang
+```go
 package main
 
 import (
 	"context"
 	"fmt"
+	"strconv"
+
 	"github.com/valkey-io/valkey-go"
 	"github.com/valkey-io/valkey-go/valkeycompat"
-	"strconv"
 )
 
 func main() {
@@ -166,14 +182,15 @@ func main() {
 }
 ```
 
-### Lua script example
+### Lua Script
 
-```golang
+```go
 package main
 
 import (
 	"context"
 	"fmt"
+
 	"github.com/valkey-io/valkey-go"
 	"github.com/valkey-io/valkey-go/valkeycompat"
 )
@@ -200,34 +217,17 @@ func main() {
 
 	rdb := valkeycompat.NewAdapter(client)
 	keys := []string{"my_counter"}
-	values := []interface{}{+1}
+	values := []any{+1}
 	fmt.Println(incrBy.Run(ctx, rdb, keys, values...).Int())
 }
 ```
 
-### Methods not yet implemented in the adapter
-
-* `HExpire`, `HPExpire`, `HTTL`, and `HPTTL` related methods.
-* `FTSearch`, `FTAggregate`, `FTCreate`, and `FTDropIndex` related methods.
-
-For more details, please refer to those `TODO` marks in the [./adapter.go](./adapter.go)
-
 ---
 
-## Rate Limiting (`go-redis/redis_rate/v10` Parity)
+## Companion Modules
 
-For `go-redis/redis_rate/v10` drop-in parity, see the [`valkeycompatrate`](../valkeycompatrate) package:
-
-```go
-import (
-	"github.com/valkey-io/valkey-go/valkeycompat"
-	"github.com/valkey-io/valkey-go/valkeycompatrate"
-)
-
-rdb := valkeycompat.NewAdapter(client)
-limiter := valkeycompatrate.NewLimiter(rdb)
-res, err := limiter.Allow(ctx, "project:123", valkeycompatrate.PerMinute(10))
-```
-
-See the [`valkeycompatrate` documentation](../valkeycompatrate) for details, bonus APIs (`AllowAtMost`, `Reset`), and full migration reference.
-
+- **Rate Limiting (`go-redis/redis_rate/v10` parity):** [`valkeycompatrate`](https://pkg.go.dev/github.com/valkey-io/valkey-go/valkeycompatrate) (`github.com/valkey-io/valkey-go/valkeycompatrate`)
+- **Unit Test Mocking (`go-redis/redismock` parity):** [`valkeycompatmock`](https://pkg.go.dev/github.com/valkey-io/valkey-go/valkeycompatmock) (`github.com/valkey-io/valkey-go/valkeycompatmock`)
+- **OpenTelemetry:** [`valkeyotel`](https://pkg.go.dev/github.com/valkey-io/valkey-go/valkeyotel) and [`valkeyotelgcp`](https://github.com/valkey-io/valkey-go/tree/main/valkeyotelgcp)
+- **Google Cloud Memorystore:** [`valkeygcp`](https://pkg.go.dev/github.com/valkey-io/valkey-go/valkeygcp)
+- **Custom Hooks:** [`valkeyhook`](https://pkg.go.dev/github.com/valkey-io/valkey-go/valkeyhook)

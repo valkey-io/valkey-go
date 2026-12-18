@@ -20,6 +20,7 @@ A fast Golang Valkey client that does auto pipelining and supports server-assist
 - [Hooks and other integrations](./valkeyhook)
 - [Google Cloud Memorystore integration with native IAM authentication](./valkeygcp)
 - [Go-redis like API adapter](./valkeycompat) by [@418Coffee](https://github.com/418Coffee)
+- [Migrating from go-redis to valkey-go](./valkeycompat/MIGRATION.md)
 - [Go-redis redis_rate parity adapter](./valkeycompatrate)
 - Pub/Sub, Sharded Pub/Sub, Streams
 - Valkey Cluster, Sentinel, RedisJSON, RedisBloom, RediSearch, RedisTimeseries, etc.
