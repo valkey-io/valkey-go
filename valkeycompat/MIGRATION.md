@@ -78,14 +78,14 @@ If you pin `v1.0.80` instead of `main` (or the next tagged release `v1.0.81+`), 
 
 `valkeycompat` exposes methods for commands introduced across multiple Valkey (and Redis) releases. Calling a command against an older server returns a server error (`unknown command` or `syntax error`).
 
-| Feature / Commands | Minimum Valkey Version | `valkeycompat` Method(s) |
+| Feature / Commands | Minimum Valkey Version | `valkeycompat` / Native Builder Method(s) |
 | :--- | :--- | :--- |
 | `WAITAOF`, `EXPIRETIME`, `PEXPIRETIME`, `SORT_RO`, `SET ... NX GET` | Valkey 7.2+ | `WaitAOF`, `ExpireTime`, `PExpireTime`, `SortRO`, `SetArgs` |
 | `CLIENT KILL MAXAGE`, `CLIENT CAPA redirect`, Lua `os.clock` | Valkey 8.0+ | `ClientKillByFilter`, `StandaloneOption.EnableRedirect`, `Eval` |
-| `SET ... IFEQ` | Valkey 8.1+ | `SetIFEQ`, `SetIFEQGet`, `SetArgs{Mode: "IFEQ", MatchValue: ...}` (`main` / `v1.0.81+`) |
-| Hash field expiration (`HEXPIRE`, `HPEXPIRE`, `HTTL`, `HPTTL`, `HPERSIST`, `HGETEX`, `HGETDEL`, `HSETEX`), `cluster-databases` | Valkey 9.0+ | `HExpire*`, `HPExpire*`, `HTTL`, `HPTTL`, `HPersist`, `HGetEX`, `HGetDel`, `HSetEX`, `ClientOption.SelectDB` in Cluster mode |
-| `MSETEX`, `DELIFEQ`, `CLUSTERSCAN`, `COMMANDLOG` | Valkey 9.1+ | `MSetEX` (`DELIFEQ`, `CLUSTERSCAN`, `COMMANDLOG` via native `Arbitrary`) |
-| `DELEX`, `INCREX`, `XACKDEL`, `XDELEX`, `HOTKEYS`, Prefix Hash (`PH*`) | Valkey 9.2+ | Native `client.B().Arbitrary(...)` (or `pipe.Do(...)`) |
+| `SET ... IFEQ`, `COMMANDLOG` | Valkey 8.1+ | `SetIFEQ`, `SetIFEQGet`, `SetArgs{Mode: "IFEQ", MatchValue: ...}` (`main` / `v1.0.81+`); `COMMANDLOG` via native `client.B().Arbitrary(...)` |
+| Hash field expiration (`HEXPIRE`, `HPEXPIRE`, `HTTL`, `HPTTL`, `HPERSIST`, `HGETEX`, `HSETEX`), `DELIFEQ`, `cluster-databases` | Valkey 9.0+ | `HExpire*`, `HPExpire*`, `HTTL`, `HPTTL`, `HPersist`, `HGetEX`, `HSetEX`, `ClientOption.SelectDB` in Cluster mode; `DELIFEQ` via native `client.B().Delifeq()` |
+| `MSETEX`, `HGETDEL`, `CLUSTERSCAN` | Valkey 9.1+ | `MSetEX`, `HGetDel`; `CLUSTERSCAN` via native `client.B().Clusterscan()` |
+| `DELEX`, `INCREX`, `SET ... IFNE`, `XACKDEL`, `XDELEX`, `HOTKEYS`, Path Hash (`PH*`) | Valkey 9.2+ | Native `client.B().Delex()`, `Increx()`, `Set()...Ifne()`, `Xackdel()`, `Xdelex()`, `HotkeysGet()`/`HotkeysReset()`; `PH*` via `client.B().Arbitrary(...)` |
 
 > **Note:** On Valkey 9.0+, `cluster-databases` defaults to `1` (only DB `0`). Setting `ClientOption.SelectDB` to a non-zero index in Cluster mode requires the cluster to be configured with `cluster-databases > SelectDB`; otherwise `NewClient` fails with `DB index is out of range` (or `SELECT is not allowed in cluster mode` on Valkey 8.x and earlier).
 
@@ -213,7 +213,7 @@ Four immediate differences to notice:
 `valkey.NewClient(valkey.ClientOption{...})` is a single universal constructor that replaces `redis.NewClient`, `redis.NewClusterClient`, `redis.NewFailoverClient`, `redis.NewFailoverClusterClient`, and `redis.NewUniversalClient`.
 
 - If `Sentinel.MasterSet` is set, `NewClient` creates a Sentinel client.
-- Otherwise, `NewClient` probes the cluster topology (unless `ForceSingleClient: true` or `Standalone.ReplicaAddress` is set) and automatically creates either a Cluster client or a Standalone client.
+- Otherwise, `NewClient` probes the cluster topology (unless `ForceSingleClient: true`, `Standalone.EnableRedirect: true`, or `Standalone.ReplicaAddress` is set) and automatically creates either a Cluster client or a Standalone client.
 
 ### 3.1 Standalone Options and Connection URLs
 
@@ -225,10 +225,11 @@ Four immediate differences to notice:
 | `CredentialsProvider` / `CredentialsProviderContext` | `AuthCredentialsFn` | Invoked per connection dial and proactive re-AUTH. |
 | `DB` | `SelectDB` | Sends `SELECT` on each new connection when non-zero. |
 | `ClientName` | `ClientName` | Sent during connection initialization. |
-| `DisableIdentity` / `IdentitySuffix` | `ClientSetInfo: valkey.DisableClientSetInfo` | Pass `valkey.DisableClientSetInfo` (empty non-nil slice) to omit `CLIENT SETINFO`. |
+| `DisableIdentity` | `ClientSetInfo: valkey.DisableClientSetInfo` | Pass `valkey.DisableClientSetInfo` (empty non-nil slice) to omit `CLIENT SETINFO`. |
+| `IdentitySuffix` | `ClientSetInfo: []string{"my-lib", "1.0.0"}` | Two-element slice `[libName, libVer]` sets custom `CLIENT SETINFO` `LIB-NAME`/`LIB-VER` values. |
 | `Protocol: 2` | `AlwaysRESP2: true` + `DisableCache: true` | `valkey-go` defaults to RESP3 with client-side caching enabled. |
 | `Dialer` | `DialCtxFn` or `DialFn` | `DialCtxFn` receives `ctx`, address, `*net.Dialer`, and `*tls.Config`. |
-| `MaxRetries` | `DisableRetry` + `RetryDelay` | Automatic retries are on by default (exponential backoff with equal jitter up to `1s`). Set `DisableRetry: true` to disable, or provide `RetryDelay` (returning `< 0` stops retrying; `0` retries immediately). |
+| `MaxRetries` (default `3`; Cluster uses `MaxRedirects`) | `DisableRetry` + `RetryDelay` | Unlike `go-redis` (which retries all commands, writes included, up to `MaxRetries`), `valkey-go` retries **only read-only commands** (plus native commands marked `.ToRetryable()`) with **no attempt limit**, continuing with exponential backoff + equal jitter (up to `1s`) until the `ctx` deadline (indefinitely if `ctx` has no deadline). Writes fail immediately on connection errors. Set `DisableRetry: true` to disable retries, or provide `RetryDelay` returning `-1` (any `< 0`) once `attempts > N` (`attempts` is 1-based, so `attempts > 3` caps at 3 retries like `MaxRetries`; returning `0` retries immediately). |
 | `MinRetryBackoff` / `MaxRetryBackoff` | `RetryDelay` | Custom backoff `func(attempts int, cmd valkey.Completed, err error) time.Duration`. |
 | `ConnMaxLifetime` (`MaxConnAge` in v8) | `ConnLifetime` | Recycles pipelined connections after this duration (dedicated and blocking connections are not closed). |
 | `TLSConfig` | `TLSConfig` | Standard `*tls.Config`; see [Section 3.6](#36-tls-and-in-transit-encryption). |
@@ -278,14 +279,14 @@ Supported `valkey.ParseURL` query parameters:
 | `ConnMaxIdleTime` (`IdleTimeout` in v8) | `BlockingPoolCleanup` | Defaults to `0` (disabled; applies only to idle blocking connections). |
 | `PoolTimeout` | Per-call `ctx` deadline | Context timeout bounds waiting for a blocking command connection; note that `Dedicate()` (used by `Watch` and `PubSub`) acquires a connection with `context.Background()` in Standalone and Sentinel modes, so a full blocking pool can wait past `ctx` there. |
 | — | `BlockingPipeline` | Pipelines exceeding this command count run on the blocking pool (default `2000`, `DefaultBlockingPipeline`). |
-| `AutoPipeline` (`v9.23+`) | Enabled by default (`DisableAutoPipelining: false`) | Leave default on; set `DisableAutoPipelining: true` only to force one-command-per-connection pooling. |
+| `rdb.AutoPipeline()` / `AutoPipelineOptions` (`v9.23+`) | Enabled by default (`DisableAutoPipelining: false`) | Leave default on; set `DisableAutoPipelining: true` only to force one-command-per-connection pooling. |
 | — | `MaxFlushDelay` | Optional wait window (e.g., `20 * time.Microsecond`) to coalesce small writes into larger batches under high concurrency. |
 | — | `YieldBeforeFlush` (`main` / `v1.0.81+`) | Yields the goroutine (`runtime.Gosched()`) before flushing so sibling goroutines can batch without a fixed timer. **Mutually exclusive** with `MaxFlushDelay` (`NewClient` returns `valkey.ErrMaxFlushDelayWithYieldBeforeFlush` if both are set). |
 | — | `RingScaleEachConn` | Power-of-two ring buffer scale per connection (default `10`, i.e., 1024 slots). |
 
 ### 3.3 Timeouts and Context Deadlines
 
-> **Important:** In `go-redis`, `ContextTimeoutEnabled` defaults to `false`, which means `go-redis` **ignores** `context.WithTimeout` deadlines once a command is sent over the network and waits for `ReadTimeout` (default 3 s) instead. **`valkey-go` enforces the caller's `ctx` deadline on command execution** (note that returning early on timeout does not guarantee the server did not already execute a sent command), **with two connection-acquisition exceptions:** (1) in Standalone and Sentinel modes, `Dedicated` / `Dedicate()` (called by `Watch` and `PubSub`) acquires a connection from the blocking pool with `context.Background()`, so if the blocking pool (`BlockingPoolSize`, default `1024`) is full, that wait is not bounded by the caller's `ctx` deadline; and (2) when another goroutine is already dialing the same multiplexed connection slot, concurrent commands wait for that dial attempt to complete (`mux._pipe`) without checking their own `ctx` deadline.
+> **Important:** In `go-redis`, `ContextTimeoutEnabled` defaults to `false`, which means `go-redis` **ignores** `context.WithTimeout` deadlines once a command is sent over the network and waits for `ReadTimeout` (default 5 s in `v9.23+`) instead. **`valkey-go` enforces the caller's `ctx` deadline on command execution** (note that returning early on timeout does not guarantee the server did not already execute a sent command), **with two connection-acquisition exceptions:** (1) in Standalone and Sentinel modes, `Dedicated` / `Dedicate()` (called by `Watch` and `PubSub`) acquires a connection from the blocking pool with `context.Background()`, so if the blocking pool (`BlockingPoolSize`, default `1024`) is full, that wait is not bounded by the caller's `ctx` deadline; and (2) when another goroutine is already dialing the same multiplexed connection slot, concurrent commands wait for that dial attempt to complete (`mux._pipe`) without checking their own `ctx` deadline.
 >
 > **Manual cancellation before a deadline (`context.WithCancel`):** Calling `cancel()` before a deadline is only observed once a connection has entered pipeline mode (started automatically under concurrency). On low-concurrency connections or dedicated blocking-pool connections (such as `BLPOP` or `XREAD BLOCK`), set `ClientOption.AlwaysPipelining: true` if you need explicit `cancel()` respected promptly.
 
@@ -294,8 +295,8 @@ Before migrating, audit any call sites that pass a short `context.WithTimeout` (
 | `go-redis` Option | `valkey.ClientOption` Equivalent | Default & Notes |
 | :--- | :--- | :--- |
 | `DialTimeout` (5 s) | `Dialer.Timeout` | Defaults to `5s` (`Dialer.KeepAlive` defaults to `1s`). |
-| `WriteTimeout` (3 s) | `ConnWriteTimeout` | Defaults to `max(1s, Dialer.KeepAlive) * 10` (`10s` with the default `1s` keepalive). Controls per-connection I/O deadline and background `PING` health checks. |
-| `ReadTimeout` (3 s) | Per-call `context.WithTimeout` + `ConnWriteTimeout` | `valkey-go` has no global `ReadTimeout` field; enforce per-operation budgets via `ctx` (noting the two connection-acquisition exceptions above). |
+| `WriteTimeout` (5 s in `v9.23+`) | `ConnWriteTimeout` | Defaults to `max(1s, Dialer.KeepAlive) * 10` (`10s` with the default `1s` keepalive). Controls per-connection I/O deadline and background `PING` health checks. |
+| `ReadTimeout` (5 s in `v9.23+`) | Per-call `context.WithTimeout` + `ConnWriteTimeout` | `valkey-go` has no global `ReadTimeout` field; enforce per-operation budgets via `ctx` (noting the two connection-acquisition exceptions above). |
 | `ContextTimeoutEnabled` (`false`) | Always enabled for command execution | Cannot be disabled; subject to the two connection-acquisition exceptions above. Set `AlwaysPipelining: true` to observe manual `cancel()` before deadlines on dedicated/blocking connections. |
 
 ### 3.4 Cluster Mode
@@ -340,8 +341,8 @@ if err != nil {
 | `MaxRedirects` (3) | `ClusterOption.MaxMovedRedirections` | `0` (default) retries until `ctx` deadline; set positive integer to cap redirects. |
 | `ReadOnly` | `SendToReplicas: func(cmd valkey.Completed) bool { return cmd.IsReadOnly() }` | Fine-grained per-command predicate. |
 | `RouteRandomly` | `SendToReplicas` (default selector distributes across replicas) | Add `ReadNodeSelector` or `ReplicaSelector` for custom routing. |
-| `RouteByLatency` | `EnableReplicaAZInfo: true` + `ReadNodeSelector: valkey.AZAffinityNodeSelector(zone)` | Prefers same-AZ replicas when the server sets `availability-zone` (or `AZFromInfo: true`). |
-| — | `ClusterOption.ShardsRefreshInterval` | Background topology polling interval (`0` disables periodic refresh). On `main` (`v1.0.81+`), also caps the random spread delay before periodic and reactive (`MOVED`/error) topology scans, and `MOVED` replies immediately update the slot's cached owner until the next refresh. |
+| `RouteByLatency` | `SendToReplicas` + `EnableReplicaAZInfo: true` + `ReadNodeSelector: valkey.AZAffinityNodeSelector(zone)` | `SendToReplicas` is required (without it, `ReadNodeSelector` is never called and all reads go to primaries). Prefers same-AZ replicas when the server reports `availability-zone` in `HELLO` (Valkey 8.1+) or via `AZFromInfo: true`. |
+| `ClusterStateReloadInterval` (default `60s`) | `ClusterOption.ShardsRefreshInterval` | Background topology polling interval (**defaults to `0`**, which disables periodic refresh, unlike `go-redis`'s `60s` default). On `main` (`v1.0.81+`), also caps the random spread delay before periodic and reactive (`MOVED`/error) topology scans, and `MOVED` replies immediately update the slot's cached owner until the next refresh. |
 | — | `ClusterOption.PreferInitAddressRefresh` | Always refresh topology through `InitAddress` (recommended with cloud discovery endpoints). |
 | — | `ClusterOption.PreferClusterShards` | Uses `CLUSTER SHARDS` on server v7+ (default uses it on v8+). **Do not enable on Redis 7.x** (whose `CLUSTER SHARDS` returns stale topology after failover); safe on Valkey >= 7.2.6 and Redis >= 8.0. |
 | `ForEachMaster` | `rdb.ForEachMaster(ctx, fn)` | Callback receives `valkeycompat.Cmdable` instead of `*redis.Client`. |
@@ -408,7 +409,7 @@ defer client.Close()
 ```
 
 - **Leave `ServerName` empty for IP-addressed clusters:** Go's TLS verifier then validates each node's certificate against the IP address dialed, including cluster node IPs discovered via `CLUSTER SHARDS`/`CLUSTER SLOTS`. Setting `ServerName` to a hostname forces every discovered node IP to match that hostname and fails with `x509: certificate is not valid for any names`.
-- **`valkeys://` / `rediss://` URLs:** `valkey.ParseURL` automatically sets `TLSConfig.MinVersion = tls.VersionTLS12` and `TLSConfig.ServerName = host` from the URL host. If you connect to a cluster via a discovery hostname whose backend node certs use IP SANs, clear `opt.TLSConfig.ServerName = ""` after `ParseURL` (and load `RootCAs` if using a private CA).
+- **`valkeys://` / `rediss://` URLs:** `valkey.ParseURL` automatically sets `TLSConfig.MinVersion = tls.VersionTLS12` and `TLSConfig.ServerName = host` from the URL host. Clearing `opt.TLSConfig.ServerName = ""` after `ParseURL` lets Go verify discovered cluster node IPs against IP SANs, **but does not help a hostname seed connection when node certificates contain only IP SANs** (Go's TLS dialer fills an empty `ServerName` from the dialed hostname, and rejects the handshake before `VerifyPeerCertificate` is called). For IP-SAN-only node certificates, dial IP seed addresses (or combine `InsecureSkipVerify: true` with a custom `TLSConfig.VerifyConnection` callback that performs full `x509` chain and identity verification against your `RootCAs`) and load `RootCAs` if using a private CA.
 
 ### 3.7 Protocol Mode (RESP3 vs. RESP2), Restricted ACLs, and Protocol Safety
 
@@ -419,7 +420,7 @@ defer client.Close()
   ClientOption.DisableCache must be true for valkey not supporting client-side caching or not supporting RESP3
   ```
   Either grant `+client|tracking` in the ACL rule or set `DisableCache: true`.
-- **Cluster ACL users without `cluster|shards`:** If `InitAddress` contains a single address and the ACL denies `cluster|shards` (and `cluster|slots`), `valkey.NewClient` falls back to standalone mode without error; subsequent commands for keys on other shards then fail with `MOVED <slot> <host:port>`. Grant `+cluster|shards` (and `+cluster|slots` if targeting older servers) for cluster workloads.
+- **Cluster ACL users without `cluster|shards`:** On Valkey 8+ (RESP3), `valkey-go` queries `CLUSTER SHARDS` exclusively (`CLUSTER SLOTS` is used on older servers unless `PreferClusterShards: true`, or when `AlwaysRESP2: true` is set). If `InitAddress` contains a single address and the ACL denies `cluster|shards` (on Valkey 8+ RESP3) or `cluster|slots` (on older servers or RESP2), `valkey.NewClient` falls back to standalone mode without error; subsequent commands for keys on other shards then fail with `MOVED <slot> <host:port>`. Grant `+cluster|shards` (and `+cluster|slots` if targeting older servers or using `AlwaysRESP2: true`) for cluster workloads.
 - **Out-of-order protocol replies (`main` / `v1.0.81+`):** By default, if a server or broken proxy returns a reply that does not match any waiting command, `valkey-go` panics in the reader goroutine. Setting the environment variable `VALKEY_NO_PROTOCOL_BUG_PANIC=true` opts into closing that connection instead and failing waiting commands with an error wrapping `valkey.ErrProtocolBug`.
 
 ---
@@ -428,7 +429,7 @@ defer client.Close()
 
 ### 4.1 Pipelining
 
-Explicit pipelining works the same way as in `go-redis` and is **cross-slot safe in Cluster mode** (`valkey-go` groups pipelined commands by shard automatically):
+Explicit pipelining works the same way as in `go-redis` and fans out **keyed** commands across Cluster shards automatically (see the Cluster keyless-command and `TxPipeline` limits below):
 
 ```go
 var (
@@ -467,11 +468,12 @@ for _, cmd := range getCmds {
 
 Migration notes for pipelines:
 
+- **Cluster mode cross-slot limits (panics):** A plain `Pipeline` containing only keyed commands fans out across hash slots safely. However, mixing any keyless command (`Ping`, `Publish`, `Echo`, …) with keys from two or more slots panics in `Exec` with `"Mixing no-slot and cross slot commands in DoMulti is prohibited"`. Likewise, a `TxPipeline` / `TxPipelined` batch spanning multiple slots panics with the same message because `Exec` adds keyless `MULTI`/`EXEC` (whereas `go-redis` returns `ErrCrossSlot`); keep all keys in a Cluster `TxPipeline` in the same hash slot (using `{hash_tag}` keys).
 - **Capture typed command handles** (`getCmd := pipe.Get(...)`) rather than iterating the returned `[]valkeycompat.Cmder` slice with type assertions, because `valkeycompat.Cmder` only exposes `Err() error` and `SetErr(error)`.
 - **Partial errors:** Just like `go-redis`, `Exec` returns the error of the first failed command (including `valkeycompat.Nil` if any `GET` missed), while all other commands in the batch still populate their individual `*Cmd` results.
 - **`Len()`, `Discard()`, and `Do()`** are all supported on `valkeycompat.Pipeliner`.
 - **Do not call `pipe.TxPipeline()` on a plain `Pipeline`:** In `valkeycompat`, `(*Pipeline).TxPipeline()` returns the same non-transactional `*Pipeline` without wrapping commands in `MULTI`/`EXEC`. Always call `rdb.TxPipeline()` or `rdb.TxPipelined(...)` directly on the adapter (or inside a `Watch` callback on `tx`).
-- **Unsupported calls inside a pipeline panic:** Calling `Cache`, `Subscribe`, `PSubscribe`, `SSubscribe`, `Watch`, `ForEachMaster`, or `GetToBuffer` on a `Pipeline` (or `GetToBuffer` on a `TxPipeline`) panics immediately.
+- **Unsupported calls inside a pipeline panic:** Calling `Cache`, `Subscribe`, `PSubscribe`, `SSubscribe`, `Watch`, `ForEachMaster`, or `GetToBuffer` on either `Pipeline` or `TxPipeline` panics immediately.
 
 ### 4.2 Transactions and Optimistic Locking (`WATCH`)
 
@@ -573,7 +575,7 @@ fmt.Println(res)
 
 ### 4.5 Client-Side Caching
 
-`valkeycompat` exposes `valkey-go`'s server-assisted RESP3 client-side caching by chaining `.Cache(ttl)` in front of any of the **82** read-only methods on `CacheCompat` (`Get`, `MGet`, `HGet`, `HGetAll`, `ZRange*`, `SIsMember`, `JSONGet`, `EvalRO`, and more):
+`valkeycompat` exposes `valkey-go`'s server-assisted RESP3 client-side caching by chaining `.Cache(ttl)` in front of any supported read-only method on `CacheCompat` (`Get`, `MGet`, `HGet`, `HGetAll`, `ZRange*`, `SIsMember`, `JSONGet`, `EvalRO`, and more):
 
 ```go
 client, err := valkey.NewClient(valkey.ClientOption{
@@ -994,36 +996,36 @@ Memorystore-specific migration notes (see the [`valkeygcp` README](https://githu
 
 ### 5.2 Cluster Cross-Slot Panics
 
-> **Important:** In Cluster mode, `go-redis` sends multi-key commands across different hash slots to the server and returns a `CROSSSLOT Keys in request don't hash to the same slot` error. **`valkey-go` and `valkeycompat` validate hash slots client-side and `panic` with `"multi key command with different key slots are not allowed"`** for cross-slot `MGet`, `Del`, `Exists`, `MSet`, `Watch`, and other multi-key commands.
+> **Important:** In Cluster mode, `go-redis` returns a `CROSSSLOT` / `ErrCrossSlot` error when a multi-key command or `TxPipeline` spans multiple hash slots. **`valkey-go` and `valkeycompat` validate hash slots client-side and `panic`** in two cases: (1) `"multi key command with different key slots are not allowed"` for cross-slot `MGet`, `Del`, `Exists`, `MSet`, `Watch`, and other multi-key commands; and (2) `"Mixing no-slot and cross slot commands in DoMulti is prohibited"` when a `Pipeline` mixes a keyless command (`Ping`, `Publish`, `Echo`, …) with keys from two or more slots, or when a `TxPipeline` spans multiple slots (because `Exec` adds keyless `MULTI`/`EXEC`).
 
 Use one of three safe patterns in Cluster mode:
 
-1. **Co-locate related keys with hash tags:** `{user:42}:profile` and `{user:42}:settings` hash to the same slot.
-2. **Use `rdb.Pipelined(...)`:** Pipelines automatically fan out per-key commands (`pipe.Get`, `pipe.Del`, `pipe.Set`) across cluster shards without panicking.
+1. **Co-locate related keys with hash tags:** `{user:42}:profile` and `{user:42}:settings` hash to the same slot (required for `Watch`, `TxPipeline`, and multi-key commands).
+2. **Use `rdb.Pipelined(...)` with keyed commands only:** Plain pipelines automatically fan out per-key commands (`pipe.Get`, `pipe.Del`, `pipe.Set`) across cluster shards without panicking, provided no keyless command (`Ping`, `Publish`, `Echo`, …) is mixed into a multi-slot batch.
 3. **Use native multi-slot helpers:** `valkey.MGet(rdb.Client(), ctx, keys)` and `valkey.MGetCache(rdb.Client(), ctx, ttl, keys)` split keys by slot and execute in parallel.
 
 ### 5.3 Explicit `panic()` Sites in `valkeycompat`
 
-In addition to cluster cross-slot validation, `valkeycompat` contains explicit `panic()` calls (73 sites across `adapter.go`, `command.go`, `pipeline.go`, and `tx.go`) where `go-redis` may return an error instead. Guard dynamic user input before passing it to these methods:
+In addition to cluster cross-slot validation, `valkeycompat` contains explicit `panic()` calls across `adapter.go`, `command.go`, `pipeline.go`, and `tx.go` where `go-redis` may return an error instead. Guard dynamic user input before passing it to these methods:
 
 | Category | Affected Methods & Conditions |
 | :--- | :--- |
 | **Invalid option / enum values** | `SetArgs` (unknown `Mode`, or `Mode: "IFEQ"` with `MatchValue: nil`), `Sort` / `SortRO` / `SortStore` / `SortInterfaces` (`Order` not `""`/`"ASC"`/`"DESC"`), `LInsert` (`op` not `"BEFORE"`/`"AFTER"`), `GeoDist` (invalid unit), `BFInfoArg` (unknown option), `JSONSetMode` (mode not `"XX"`/`"NX"`), `TSAddWithArgs` / `TSCreateWithArgs` / `TSAlter` (invalid `DuplicatePolicy`), `FTAggregateWithArgs` / `FTCreate` / `FTAlter` / `FTExplainWithArgs` / `FTSpellCheckWithArgs` / `FTSearchWithArgs` (invalid/conflicting schema or sort flags). |
-| **Extra variadic or mismatched arguments** | `BitPos` (>2 extra args), `ZPopMin` / `ZPopMax` (>1 count arg), `MemoryUsage` (>1 sample arg), `GeoRadius` / `GeoRadiusByMember` (when `Store`/`StoreDist` set), `GeoRadiusStore` / `GeoRadiusByMemberStore` (when neither `Store` nor `StoreDist` set), `TSRangeWithArgs` / `TSRevRangeWithArgs` / `TSMRangeWithArgs` / `TSMRevRangeWithArgs` (`FilterByValue` length != 2), `JSONArrIndex` (wrong extra arg count). |
-| **Unsupported calls on `Pipeline` / `TxPipeline`** | `Pipeline`: `Cache`, `Subscribe`, `PSubscribe`, `SSubscribe`, `Watch`, `ForEachMaster`, `GetToBuffer`. `TxPipeline`: `GetToBuffer`. |
+| **Extra variadic or mismatched arguments** | `BitPos` (>2 extra args), `ZPopMin` / `ZPopMax` (>1 count arg), `MemoryUsage` (>1 sample arg), `GeoRadius` / `GeoRadiusByMember` (when `Store`/`StoreDist` set), `GeoRadiusStore` / `GeoRadiusByMemberStore` (when neither `Store` nor `StoreDist` set), `TSMAdd` (non-`int` timestamp/value elements), `TSRangeWithArgs` / `TSRevRangeWithArgs` / `TSMRangeWithArgs` / `TSMRevRangeWithArgs` (`FilterByValue` length != 2), `JSONArrIndex` (wrong extra arg count). |
+| **Unsupported calls on `Pipeline` / `TxPipeline`** | Both `Pipeline` and `TxPipeline`: `Cache`, `Subscribe`, `PSubscribe`, `SSubscribe`, `Watch`, `ForEachMaster`, `GetToBuffer`. |
 | **Unsupported calls on `Tx` proxy** | Internal `valkey.Client` methods (`DoCache`, `DoMultiCache`, `DoStream`, `DoMultiStream`, `Dedicated`, `Dedicate`, `Nodes`, `Mode`) inside `Watch`. |
 | **Unexpected module reply formats** | Response parsers for `ScanDumpCmd`, `TopKInfoCmd`, `TSTimestampValueCmd`, `JSONCmd`, `AggregateCmd`, `FTSpellCheckCmd`, `FTSearchCmd`, `FTSynDumpCmd` if the server returns an unexpected RESP shape. |
 
 ### 5.4 Method Signature Differences
 
-Across `valkeycompat.Cmdable` (539 methods), **461** methods have identical signatures to `go-redis` v9, and **59** `Cmdable` methods have compile-time signature differences that fall into three mechanical patterns (`33 + 20 + 6 = 59`), plus six additional `UniversalClient` interface/casing differences:
+Most `valkeycompat.Cmdable` methods have identical signatures to `go-redis` v9. Compile-time signature differences fall into three mechanical patterns, plus a small set of `UniversalClient` interface and method-casing differences:
 
-| Pattern | Count | Affected Methods | Fix When Migrating |
-| :--- | :---: | :--- | :--- |
-| **1. Struct arguments passed by value instead of pointer** | 33 | `CommandList(FilterBy)`, `GeoAdd(...GeoLocation)`, `GeoRadius*`/`GeoSearch`/`GeoSearchStore` (`GeoRadiusQuery`, `GeoSearchQuery`, `GeoSearchStoreQuery`), `Sort`/`SortRO`/`SortStore`/`SortInterfaces` (`Sort`), `XAdd(XAddArgs)`, `XAutoClaim*` (`XAutoClaimArgs`), `XCfgSet(XCfgSetArgs)`, `XClaim*` (`XClaimArgs`), `XNack(XNackArgs)`, `XPendingExt(XPendingExtArgs)`, `XRead(XReadArgs)`, `XReadGroup(XReadGroupArgs)`, `ZInter*`/`ZUnionStore` (`ZStore`), `ZRangeBy*`/`ZRevRangeBy*` (`ZRangeBy`). | Remove `&` at call sites (e.g., `valkeycompat.XAddArgs{...}` instead of `&redis.XAddArgs{...}`). |
-| **2. `int64` instead of `int`, `int8`, or `string`** | 20 | `BitPosSpan` (`int64` vs `int8`), `ClusterAddSlots`, `ClusterAddSlotsRange`, `ClusterCountKeysInSlot`, `ClusterDelSlots`, `ClusterDelSlotsRange`, `ClusterGetKeysInSlot`, `ClusterMeet` (`port int64` vs `string`), `Copy`, `HRandField`, `HRandFieldWithValues`, `LPopCount`, `MemoryUsage`, `Migrate` (`port int64, db int64` vs `string, int`), `Move`, `RPopCount`, `SetBit`, `XInfoStreamFull`, `ZRandMember`, `ZRandMemberWithScores`. | Convert `int`/`int8`/`string` arguments to `int64`. |
-| **3. Renamed command result types** | 6 | `HGetAll`, `ConfigGet` (`*StringStringMapCmd` vs `*MapStringStringCmd`); `PubSubNumSub`, `PubSubShardNumSub` (`*StringIntMapCmd` vs `*MapStringIntCmd`); `InfoMap` (`*StringStringStringMapCmd` vs `*InfoCmd`); `GeoSearchLocation` (`GeoSearchLocationQuery` by value + `*GeoLocationCmd` vs `*GeoSearchLocationCmd`). | Call `.Result()` / `.Val()` directly (which return the same Go maps/slices), or update explicit `*Cmd` variable types. |
-| **4. `UniversalClient` interfaces & method casing** | 6 | `Watch(ctx, func(valkeycompat.Tx) error, ...)`, `Subscribe`/`PSubscribe`/`SSubscribe` returning `valkeycompat.PubSub` (interfaces, not pointers); `SetEX` (uppercase `EX`, vs `go-redis` `SetEx`); `FCallRO` (uppercase `RO`, vs `go-redis` alias `FCallRo`). | Drop `*` on `Tx` and `PubSub`; rename `SetEx` -> `SetEX` and `FCallRo` -> `FCallRO`. |
+| Pattern | Affected Methods | Fix When Migrating |
+| :--- | :--- | :--- |
+| **1. Struct arguments passed by value instead of pointer** | `CommandList(FilterBy)`, `GeoAdd(...GeoLocation)`, `GeoRadius*`/`GeoSearch`/`GeoSearchStore` (`GeoRadiusQuery`, `GeoSearchQuery`, `GeoSearchStoreQuery`), `Sort`/`SortRO`/`SortStore`/`SortInterfaces` (`Sort`), `XAdd(XAddArgs)`, `XAutoClaim*` (`XAutoClaimArgs`), `XCfgSet(XCfgSetArgs)`, `XClaim*` (`XClaimArgs`), `XNack(XNackArgs)`, `XPendingExt(XPendingExtArgs)`, `XRead(XReadArgs)`, `XReadGroup(XReadGroupArgs)`, `ZInter*`/`ZUnionStore` (`ZStore`), `ZRangeBy*`/`ZRevRangeBy*` (`ZRangeBy`). | Remove `&` at call sites (e.g., `valkeycompat.XAddArgs{...}` instead of `&redis.XAddArgs{...}`). |
+| **2. `int64` instead of `int`, `int8`, or `string`** | `BitPosSpan` (`int64` vs `int8`), `ClusterAddSlots`, `ClusterAddSlotsRange`, `ClusterCountKeysInSlot`, `ClusterDelSlots`, `ClusterDelSlotsRange`, `ClusterGetKeysInSlot`, `ClusterMeet` (`port int64` vs `string`), `Copy`, `HRandField`, `HRandFieldWithValues`, `LPopCount`, `MemoryUsage`, `Migrate` (`port int64, db int64` vs `string, int`), `Move`, `RPopCount`, `SetBit`, `XInfoStreamFull`, `ZRandMember`, `ZRandMemberWithScores`. | Convert `int`/`int8`/`string` arguments to `int64`. |
+| **3. Renamed command result types** | `HGetAll`, `ConfigGet` (`*StringStringMapCmd` vs `*MapStringStringCmd`); `PubSubNumSub`, `PubSubShardNumSub` (`*StringIntMapCmd` vs `*MapStringIntCmd`); `InfoMap` (`*StringStringStringMapCmd` vs `*InfoCmd`); `GeoSearchLocation` (`GeoSearchLocationQuery` by value + `*GeoLocationCmd` vs `*GeoSearchLocationCmd`). | Call `.Result()` / `.Val()` directly (which return the same Go maps/slices), or update explicit `*Cmd` variable types. |
+| **4. `UniversalClient` interfaces & method casing** | `Watch(ctx, func(valkeycompat.Tx) error, ...)`, `Subscribe`/`PSubscribe`/`SSubscribe` returning `valkeycompat.PubSub` (interfaces, not pointers); `SetEX` (uppercase `EX`, vs `go-redis` `SetEx`); `FCallRO` (uppercase `RO`, vs `go-redis` alias `FCallRo`). | Drop `*` on `Tx` and `PubSub`; rename `SetEx` -> `SetEX` and `FCallRo` -> `FCallRO`. |
 
 ### 5.5 Missing `UniversalClient`, `Cmdable`, and `*Cmd` Methods
 
@@ -1042,24 +1044,24 @@ Across `valkeycompat.Cmdable` (539 methods), **461** methods have identical sign
 
 | `go-redis` Helper | `valkeycompat` Replacement |
 | :--- | :--- |
-| `rdb.Scan(...).Iterator()` | Loop manually with `keys, cursor, err := rdb.Scan(ctx, cursor, match, count).Result()` until `cursor == 0`. |
+| `rdb.Scan(...).Iterator()` | Declare `var cursor uint64` outside the loop, call `keys, next, err := rdb.Scan(ctx, cursor, match, count).Result()`, and assign `cursor = next` until `cursor == 0` (avoid shadowing `cursor` with `:=` inside the loop). |
 | `StringSliceCmd.ScanSlice(&dst)` | Call `.Result()` and iterate/parse the `[]string` slice. |
-| `StatusCmd.Bytes()` | Use `[]byte(cmd.Val())` after checking `cmd.Err()`. |
 | `Cmder.Name()` / `Args()` / `String()` / `Clone()` | `valkeycompat.Cmder` only exposes `Err() error` and `SetErr(error)`. Retain typed `*Cmd` references from pipelines. |
 
-#### `Cmdable` Methods in `go-redis` Not in `valkeycompat`
+#### Valkey Commands and `go-redis` `Cmdable` Methods Not on `valkeycompat`
 
-Compared against `go-redis` `v9.23.0` (617 `Cmdable` methods), 97 methods are not on `valkeycompat.Cmdable`; `go-redis` `v9.24.1` (652 `Cmdable` methods) adds 35 more (132 total):
+Some newer Valkey commands and Redis-specific `go-redis` v9 `Cmdable` methods are not on `valkeycompat.Cmdable`:
 
-- **Valkey 9.2 / standard commands callable via `Arbitrary`:** `DELEX` (`DelExArgs`), `INCREX` (`IncrEXInt`/`IncrEXFloat`), `XACKDEL` (`XAckDel`), `XDELEX` (`XDelEx`), `CLUSTER MYID` (`ClusterMyID`), `OBJECT FREQ` (`ObjectFreq`), `ACL GETUSER` (`ACLGetUser`, `v9.24.1`), `CLUSTER SLOT-STATS` (`ClusterSlotStats*`, `v9.24.1`), `XTRIM ... KEEP|DELREF|ACKED` (`XTrim*Mode`).
-- **Client-tracking control (`ClientTracking*`, `ClientMaintNotifications`):** Managed automatically by `valkey-go`'s `ClientOption.DisableCache` and `ClientTrackingOptions`.
-- **Redis-specific module or preview commands:** Redis Array (`AR*`, 27 methods), Vector Sets (`V*`, 22 methods), TimeSeries pivot/read (`TSN*`/`TSRead*`/`TSQuery*`, 8 methods), `SetIFDEQ*`/`SetIFDNE*`/`SetIFNE*`/`Digest` (7 methods), `HImport*` (4 methods), `BitOpDiff*`/`BitOpAndOr`/`BitOpOne` (4 methods), `FTAliasList`/`FTHybrid*` (3 methods), `LMoveM`/`BLMoveM` (2 methods), `SDiffCard`/`SUnionCard` (2 methods), `JSONSetWithArgs` (1 method), and `v9.24.1` additions (`SExpire*`/`SPExpire*`/`STTL`/`SPTTL`/`SPersist`/`SAddEX*` [15], `ZMove*`/`BZMove*` [8], `Bless*` [4], `BitRangeIntArray*` [2], `CMSInitBy*CellSize` [2], `CFCompact` [1]).
+- **Valkey / standard commands available via native typed builders (`client.B()`):** `DELEX` (`B().Delex()`), `INCREX` (`B().Increx()`), `SET ... IFNE` (`B().Set()...Ifne()`, Valkey 9.2+), `DELIFEQ` (`B().Delifeq()`), `CLUSTERSCAN` (`B().Clusterscan()`), `XACKDEL` (`B().Xackdel()`), `XDELEX` (`B().Xdelex()`), `HOTKEYS` (`B().HotkeysGet()` / `B().HotkeysReset()`), `CLUSTER MYID` (`B().ClusterMyid()`), `OBJECT FREQ` (`B().ObjectFreq()`), `ACL GETUSER` (`B().AclGetuser()`), and `CLUSTER SLOT-STATS` (`B().ClusterSlotStats()`).
+- **Valkey commands without a typed builder (use `client.B().Arbitrary(...)`):** `COMMANDLOG` (Valkey 8.1+) and Path Hash (`PH*`, Valkey 9.2+).
+- **Client-tracking and maintenance helpers:** `ClientTracking*` is managed automatically by `valkey-go`'s `ClientOption.DisableCache` and `ClientTrackingOptions`. `ClientMaintNotifications` sends `CLIENT MAINT_NOTIFICATIONS`, which Valkey does not implement (and is not covered by `DisableCache` / `ClientTrackingOptions`).
+- **Redis-specific module or extension commands:** Redis Array (`AR*`), Vector Sets (`V*`), TimeSeries pivot/read (`TSN*`/`TSRead*`/`TSQuery*`), `XTRIM ... KEEPREF|DELREF|ACKED` (`XTrim*Mode`; Valkey supports these flags on `XDELEX`/`XACKDEL`, not `XTRIM`), `SetIFDEQ*`/`SetIFDNE*`/`Digest`, `HImport*`, `BitOpDiff*`/`BitOpAndOr`/`BitOpOne`, `FTAliasList`/`FTHybrid*`, `LMoveM`/`BLMoveM`, `SDiffCard`/`SUnionCard`, `JSONSetWithArgs`, and `go-redis v9.24.1` Redis additions (`SExpire*`/`SPExpire*`/`STTL`/`SPTTL`/`SPersist`/`SAddEX*`, `ZMove*`/`BZMove*`, `Bless*`, `BitRangeIntArray*`, `CMSInitBy*CellSize`, `CFCompact`).
 
-Execute any command supported by your server but not yet on `valkeycompat` through the underlying `valkey.Client`:
+Execute any command supported by your server but not yet on `valkeycompat` through the underlying `valkey.Client`'s typed builder (or `Arbitrary(...)` for commands without a typed builder):
 
 ```go
 n, err := rdb.Client().Do(ctx,
-	rdb.Client().B().Arbitrary("DELEX").Keys("lock:job").Args("IFEQ", "worker-1").Build(),
+	rdb.Client().B().Delex().Key("lock:job").Ifeq("worker-1").Build(),
 ).AsInt64()
 if err != nil {
 	log.Fatal(err)
@@ -1198,8 +1200,9 @@ func (s *OrderService) AppendOrder(ctx context.Context, stream, orderID string) 
 
 // ConsumeOrder passes XReadGroupArgs by value (no &). Handle orderID
 // idempotently: a failure before or during XAck leaves the entry pending for
-// redelivery (reclaimable via XAutoClaim). Returns valkeycompat.Nil if no
-// message arrives before Block expires.
+// redelivery (reclaimable via XAutoClaim). The ">" read below returns only new
+// entries, so callers must run XAutoClaim to reclaim pending ones. Returns
+// valkeycompat.Nil if no message arrives before Block expires.
 func (s *OrderService) ConsumeOrder(
 	ctx context.Context,
 	stream, group, consumer string,
@@ -1244,9 +1247,9 @@ Before cutting over production traffic, verify your service against every topolo
 | :--- | :--- |
 | Standalone (RESP3) | `ForceSingleClient: true`, `ConnWriteTimeout`, `CacheSizeEachConn` (or `DisableCache: true` if ACL restricts `client\|tracking`). |
 | Standalone (RESP2) | `ForceSingleClient: true`, `AlwaysRESP2: true`, `DisableCache: true`. |
-| Cluster | `ClusterOption.ShardsRefreshInterval`, `PreferClusterShards: true` (Valkey >= 7.2.6 / Redis >= 8.0), audit cross-slot `MGet`/`Del`/`Exists`/`MSet`/`Watch`, configure `SendToReplicas` + `AZAffinityNodeSelector` if reading from replicas. |
+| Cluster | `ClusterOption.ShardsRefreshInterval`, `PreferClusterShards: true` (Valkey >= 7.2.6 / Redis >= 8.0), audit cross-slot `MGet`/`Del`/`Exists`/`MSet`/`Watch`/`TxPipeline` and pipelines mixing keyless commands with multiple slots, configure `SendToReplicas` + `AZAffinityNodeSelector` if reading from replicas. |
 | Sentinel | `InitAddress` set to Sentinel addresses, `Sentinel.MasterSet`, `Sentinel.TopologyRefreshInterval: 5 * time.Second`, separate `Sentinel.Username`/`Password`/`TLSConfig` if applicable. |
-| TLS | `TLSConfig{RootCAs: pool, MinVersion: tls.VersionTLS12}`; leave `ServerName` empty for IP-SAN cluster nodes. |
+| TLS | `TLSConfig{RootCAs: pool, MinVersion: tls.VersionTLS12}`; leave `ServerName` empty and dial IP seed addresses for IP-SAN-only cluster nodes. |
 
 ---
 
@@ -1353,15 +1356,12 @@ for i, resp := range native.DoMulti(ctx, cmds...) {
 	fmt.Println(cmds[i].Commands()[1], "=", v)
 }
 
-// 5. Escape hatch for any command not yet on valkeycompat:
-freq, err := native.Do(ctx, native.B().Arbitrary("OBJECT", "FREQ").Keys("user:1").Build()).AsInt64()
-if valkey.IsValkeyNil(err) {
-	fmt.Println("user:1 not found")
-} else if err != nil {
+// 5. Escape hatch for commands without a typed builder (e.g., COMMANDLOG on Valkey 8.1+):
+entries, err := native.Do(ctx, native.B().Arbitrary("COMMANDLOG", "GET").Args("10", "slow").Build()).ToArray()
+if err != nil {
 	log.Fatal(err)
-} else {
-	fmt.Println("freq:", freq)
 }
+fmt.Println("slowlog entries:", len(entries))
 ```
 
 > **Note:** `valkey-go` pools and recycles `Completed` commands inside `Do` and `DoMulti`. Never reuse a `Completed` command across multiple calls, and call `.Pin()` on a command if you need to read `cmd.Commands()` after executing it.
@@ -1374,14 +1374,15 @@ if valkey.IsValkeyNil(err) {
 | :--- | :--- | :--- |
 | `NewClient` fails with `NOPERM ... 'client\|tracking'` | Default client-side caching sends `CLIENT TRACKING ON OPTIN` on connect, which the ACL user cannot run. | Grant `+client\|tracking` to the ACL user, or set `ClientOption.DisableCache: true`. |
 | Cluster queries fail with `MOVED <slot> <addr>` | Single `InitAddress` + ACL blocking `cluster\|shards` caused `NewClient` to fall back to standalone mode. | Grant `+cluster\|shards` (and `+cluster\|slots` for older servers) in the ACL policy. |
-| `panic: multi key command with different key slots are not allowed` | Multi-key command (`MGet`, `Del`, `Exists`, `MSet`, `Watch`) crossed hash slots in Cluster mode. | Use `{hash_tag}` keys, switch to `rdb.Pipelined(...)`, or call `valkey.MGet` / `valkey.MGetCache`. |
+| `panic: multi key command with different key slots are not allowed` | Multi-key command (`MGet`, `Del`, `Exists`, `MSet`, `Watch`) crossed hash slots in Cluster mode. | Use `{hash_tag}` keys, switch to a keyed-only `rdb.Pipelined(...)`, or call `valkey.MGet` / `valkey.MGetCache`. |
+| `panic: Mixing no-slot and cross slot commands in DoMulti is prohibited` | A Cluster `Pipeline` mixed a keyless command (`Ping`, `Publish`, `Echo`, …) with keys from 2+ slots, or a `TxPipeline` spanned multiple slots (`MULTI`/`EXEC` are keyless). | Keep keyless commands out of multi-slot pipelines, and keep all `TxPipeline` keys in a single `{hash_tag}` slot. |
 | Frequent `context deadline exceeded` right after migration | `go-redis` ignored short `ctx` deadlines (`ContextTimeoutEnabled: false`); `valkey-go` enforces them on command execution. | Increase per-call `context.WithTimeout` budgets to reflect actual network and command latency. |
 | Missing-key checks stop matching | Code compared `err.Error() == "redis: nil"` instead of sentinel identity. | Use `errors.Is(err, valkeycompat.Nil)` or `valkey.IsValkeyNil(err)`. |
 | Server error string checks stop matching | `valkey-go` strips the leading `"ERR "` prefix from server error replies. | Match without the `"ERR "` prefix (or use `valkey.IsValkeyBusyGroup` / `valkey.IsValkeyNoPerm` where applicable). |
 | Subsequent `Watch` fails unexpectedly with `TxFailedErr` (on `v1.0.80`) | An earlier `Watch` callback returned early without `EXEC`, leaving keys watched on the pooled connection. | Upgrade to `main` (`v1.0.81+`), or add `defer tx.Unwatch(ctx)` inside `Watch` callbacks on `v1.0.80`. |
 | `PubSub.Receive` / `ReceiveMessage` hangs after `ctx` is canceled | `valkeycompat.PubSub.Receive` and `ReceiveMessage` ignore `ctx`. | Use `pubsub.ReceiveTimeout(ctx, d)` or `select` on `pubsub.Channel()` and `<-ctx.Done()`, then call `pubsub.Close()`. |
 | `NewClient` fails with `DB index is out of range` or `SELECT is not allowed in cluster mode` | `ClientOption.SelectDB` (or URL `/db`) is non-zero, exceeding `databases` or `cluster-databases` (default `1` in Cluster mode on Valkey 9.0+). | Leave `SelectDB: 0`, or increase `cluster-databases` (Valkey 9.0+) / `databases` (standalone). |
-| TLS fails with `x509: certificate is not valid for any names` in Cluster mode | `TLSConfig.ServerName` was set to a hostname while cluster node certificates use IP SANs. | Leave `TLSConfig.ServerName` empty so Go verifies each node certificate against its dialed IP. |
+| TLS fails with `x509: certificate is not valid for any names` in Cluster mode | `TLSConfig.ServerName` was set to a hostname (or a hostname seed URL was dialed) while cluster node certificates use IP SANs only. | Leave `TLSConfig.ServerName` empty and dial IP seed addresses so Go verifies each node certificate against its dialed IP. |
 | `NOPERM` on `CONFIG SET`, `BGSAVE`, or startup (`CLIENT NO-EVICT`) on Memorystore | Memorystore for Valkey blocks server-management commands and `CLIENT NO-EVICT`. | Leave `ClientOption.ClientNoEvict` unset, configure engine parameters via `gcloud --update-engine-configs`, and detect `NOPERM` via `valkey.IsValkeyNoPerm(err)`. |
 | `NewClient` fails with `ClientOption.MaxFlushDelay and ClientOption.YieldBeforeFlush cannot be used together` | Both flush-coalescing options were set simultaneously. | Enable either `YieldBeforeFlush: true` or a positive `MaxFlushDelay`, not both. |
 | Process panics in background reader on malformed proxy reply | Out-of-order RESP reply from a proxy or server. | On `main` (`v1.0.81+`), set `VALKEY_NO_PROTOCOL_BUG_PANIC=true` to close the connection and fail commands with `valkey.ErrProtocolBug` instead of panicking. |
