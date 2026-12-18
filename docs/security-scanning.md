@@ -87,7 +87,7 @@ osv-scanner scan source -r .
 osv-scanner scan source -r --all-vulns .   # also lists advisories for code that isn't called
 ```
 
-Exit codes: gosec, staticcheck and OSV-Scanner exit with 1 when they report something. govulncheck fails only when the code calls a vulnerable function; an advisory for a dependency whose vulnerable code isn't called is shown, but it still exits with 0.
+Exit codes: gosec, staticcheck and OSV-Scanner exit with 1 when they report something. govulncheck fails only when the code calls a vulnerable function; an advisory for a dependency whose vulnerable code isn't called is shown, but it still exits with 0. The two loops only return the exit code of their last command, so read their output for every module.
 
 ### CodeQL
 
