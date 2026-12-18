@@ -35,7 +35,8 @@ type clusterClient struct {
 	stopCh       chan struct{}
 	sc           call
 	rslots       [][]NodeInfo
-	unresolved   [][2]int64 // advertised slot ranges without an online primary
+	unresolved   [][2]int64                // advertised slot ranges without an online primary
+	noSlotTs     atomic.Pointer[time.Time] // when a refresh for a pick without a node last succeeded
 	mu           sync.RWMutex
 	stop         uint32
 	cmd          Builder
@@ -162,20 +163,25 @@ func (c *clusterClient) lazyRefresh() {
 	c.sc.DelayDo(c.clusterRefreshStartDelay(), c._refresh)
 }
 
-
+// refreshOnNoSlot refreshes the topology for a pick that found no node. While a shard has no node, picks for its
+// slots keep missing, so after a successful refresh it skips refreshing for noSlotRetryInterval: picks in between
+// use the current slot map, and the refresh rate no longer follows the request rate. Only a successful refresh
+// starts the interval: while refreshes fail, every pick still refreshes and returns the refresh error.
 func (c *clusterClient) refreshOnNoSlot(ctx context.Context) error {
-	if c.opt.ClusterOption.LazyRefreshOnNoSlot {
-		c.lazyRefresh()
+	if ts := c.noSlotTs.Load(); ts != nil && time.Since(*ts) < noSlotRetryInterval {
 		return nil
 	}
-	return c.refresh(ctx)
+	if err := c.refresh(ctx); err != nil {
+		return err
+	}
+	now := time.Now()
+	c.noSlotTs.Store(&now)
+	return nil
 }
-
 
 // clusterRefreshStartDelay returns the random delay before a lazy refresh: below clusterRefreshMaxDelay, which grows
 // with the size of the cluster, and below ShardsRefreshInterval when that is set. A client that already refreshes
 // every ShardsRefreshInterval gains nothing from spreading a lazy refresh over a longer delay.
-
 func (c *clusterClient) clusterRefreshStartDelay() time.Duration {
 	maxDelay := c.clusterRefreshMaxDelay()
 	if iv := c.opt.ClusterOption.ShardsRefreshInterval; iv > 0 && iv < maxDelay {
