@@ -106,6 +106,26 @@ var entriesp = util.NewPool(func(capacity int) *cacheentries {
 	return &cacheentries{e: make(map[int]CacheEntry, capacity), c: capacity}
 })
 
+type flightbatch struct {
+	reqs  []FlightRequest
+	resps []FlightResponse
+}
+
+func (f *flightbatch) Capacity() int {
+	return cap(f.reqs)
+}
+
+func (f *flightbatch) ResetLen(n int) {
+	clear(f.reqs)
+	clear(f.resps)
+	f.reqs = f.reqs[:n]
+	f.resps = f.resps[:n]
+}
+
+var flightsp = util.NewPool(func(capacity int) *flightbatch {
+	return &flightbatch{reqs: make([]FlightRequest, 0, capacity), resps: make([]FlightResponse, 0, capacity)}
+})
+
 type mgetcachecmds struct {
 	s []CacheableTTL
 }

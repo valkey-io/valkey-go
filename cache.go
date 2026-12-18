@@ -20,6 +20,7 @@ type CacheStoreOption struct {
 // More detailed interface requirement can be found in cache_test.go
 type CacheStore interface {
 	// Flight is called when DoCache and DoMultiCache, with the requested client side ttl and the current time.
+	// DoMultiCache calls Flights instead if the store is a BatchedCacheStore.
 	// It should look up the store in a single-flight manner and return one of the following three combinations:
 	// Case 1: (empty ValkeyMessage, nil CacheEntry)     <- when cache missed, and valkey will send the request to valkey.
 	// Case 2: (empty ValkeyMessage, non-nil CacheEntry) <- when cache missed, and valkey will use CacheEntry.Wait to wait for response.
@@ -39,6 +40,44 @@ type CacheStore interface {
 	// Close is called when the connection between valkey is broken.
 	// It should flush all cached entries and deliver the error to all pending CacheEntry.Wait.
 	Close(err error)
+}
+
+// FlightRequest is one command of a DoMultiCache batch, with the arguments of Flight.
+type FlightRequest struct {
+	Key, Cmd string
+	TTL      time.Duration
+}
+
+// FlightResponse is what Flight returns for one command: a cache hit has a non-empty Value,
+// a pending response has an Entry to Wait on, and a cache miss has neither.
+type FlightResponse struct {
+	Value ValkeyMessage
+	Entry CacheEntry
+}
+
+// BatchedCacheStore is a CacheStore that can look up a whole DoMultiCache batch in one call.
+// If the store from NewCacheStoreFn implements it, DoMultiCache calls Flights once per batch instead of
+// calling Flight once per command.
+//
+// A store that wraps another store must forward Flights itself, otherwise it silently loses batching.
+type BatchedCacheStore interface {
+	CacheStore
+	// Flights is Flight for a whole batch, called by DoMultiCache with the current time.
+	// Like Flight, it may be called concurrently.
+	//
+	// For each i, look up reqs[i] in a single-flight manner, as Flight does, and fill resps[i] with what
+	// Flight(reqs[i].Key, reqs[i].Cmd, reqs[i].TTL, now) would return, which is one of the following three cases:
+	// Case 1: leave resps[i] empty                      <- when cache missed, and valkey will send the request to valkey.
+	//                                                      The store keeps a pending CacheEntry for it, as in Flight Case 1.
+	// Case 2: set resps[i].Entry to a non-nil CacheEntry <- when cache missed, and valkey will use CacheEntry.Wait to wait for response.
+	// Case 3: set resps[i].Value to a non-empty message  <- when cache hit.
+	//
+	// resps has the length of reqs and starts zeroed, so a slot that Flights leaves untouched is Case 1.
+	// The requests should be looked up in order, so that a command repeated in the batch finds the pending
+	// CacheEntry that its first occurrence left.
+	//
+	// Do not retain reqs or resps: the client reuses them once Flights returns.
+	Flights(now time.Time, reqs []FlightRequest, resps []FlightResponse)
 }
 
 // CacheEntry should be used to wait for a single-flight response when cache missed.
