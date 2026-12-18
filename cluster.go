@@ -3,6 +3,7 @@ package valkey
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"math/rand"
@@ -35,7 +36,7 @@ type clusterClient struct {
 	stopCh       chan struct{}
 	sc           call
 	rslots       [][]NodeInfo
-	unresolved   [][2]int64 // advertised slot ranges without an online primary
+	unresolved   []unresolvedRange // advertised slots without a usable primary
 	mu           sync.RWMutex
 	stop         uint32
 	cmd          Builder
@@ -155,11 +156,11 @@ func (c *clusterClient) init() error {
 }
 
 func (c *clusterClient) refresh(ctx context.Context) (err error) {
-	return c.sc.Do(ctx, c._refresh)
+	return c.sc.Do(ctx, func() error { return c._refresh(ctx) })
 }
 
 func (c *clusterClient) lazyRefresh() {
-	c.sc.DelayDo(c.clusterRefreshStartDelay(), c._refresh)
+	c.sc.DelayDo(c.clusterRefreshStartDelay(), func() error { return c._refresh(context.Background()) })
 }
 
 // clusterRefreshStartDelay returns the random delay before a lazy refresh: below clusterRefreshMaxDelay, which grows
@@ -210,15 +211,25 @@ func clusterRefreshAutoMaxDelay(n int) time.Duration {
 
 type clusterslots struct {
 	addr      string
+	source    conn
 	reply     ValkeyResult
 	useShards bool
 }
 
-func (s clusterslots) parse(tls bool) (map[string]group, []group) {
+func (s clusterslots) parse(ctx context.Context, tls bool, timeout time.Duration) (map[string]group, []group) {
 	if !s.useShards {
 		return parseSlots(s.reply.val, s.addr), nil
 	}
-	return parseShards(s.reply.val, s.addr, tls)
+	return parseShards(s.reply.val, s.addr, tls, func() ValkeyResult {
+		if timeout <= 0 {
+			timeout = DefaultDialTimeout
+		}
+		// Keep the normal topology probe independent of the caller. Only
+		// the extra ownership check inherits the initiating request's deadline.
+		queryCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		return s.source.Do(queryCtx, cmds.SlotCmd)
+	})
 }
 
 func getClusterSlots(c conn, timeout time.Duration, preferShards bool) clusterslots {
@@ -237,17 +248,17 @@ func getClusterSlots(c conn, timeout time.Duration, preferShards bool) clustersl
 	if !useShards {
 		return clusterslots{reply: c.Do(ctx, cmds.SlotCmd), addr: c.Addr()}
 	}
-	return clusterslots{reply: c.Do(ctx, cmds.ShardsCmd), addr: c.Addr(), useShards: true}
+	return clusterslots{reply: c.Do(ctx, cmds.ShardsCmd), addr: c.Addr(), useShards: true, source: c}
 }
 
-func (c *clusterClient) _refresh() (err error) {
+func (c *clusterClient) _refresh(ctx context.Context) (err error) {
 	batchDelay := c.clusterRefreshBatchDelay()
 	result, err := c.refreshConns(c.clusterRefreshConns(), batchDelay)
 	if err != nil {
 		return err
 	}
 
-	groups, replicaGroups := result.parse(c.opt.TLSConfig != nil)
+	groups, replicaGroups := result.parse(ctx, c.opt.TLSConfig != nil, c.opt.ConnWriteTimeout)
 	conns := make(map[string]connrole, len(groups))
 	for master, g := range groups {
 		conns[master] = connrole{conn: c.connFn(master, c.opt)}
@@ -255,9 +266,11 @@ func (c *clusterClient) _refresh() (err error) {
 			conns[nodeInfo.Addr] = connrole{conn: c.connFn(nodeInfo.Addr, c.opt)}
 		}
 	}
-	var unresolved [][2]int64
+	var unresolved []unresolvedRange
 	for _, g := range replicaGroups {
-		unresolved = append(unresolved, g.slots...)
+		for _, r := range g.slots {
+			unresolved = append(unresolved, unresolvedRange{slots: r, err: g.primaryErr})
+		}
 		for _, nodeInfo := range g.nodes {
 			conns[nodeInfo.Addr] = connrole{conn: c.connFn(nodeInfo.Addr, c.opt)}
 		}
@@ -359,6 +372,9 @@ func (c *clusterClient) _refresh() (err error) {
 			rslots = make([][]NodeInfo, 16384)
 		}
 		for _, g := range replicaGroups {
+			if len(g.nodes) == 0 {
+				continue
+			}
 			prepareNodes(g.nodes)
 			selectorNodes := g.nodes
 			if c.opt.ReadNodeSelector != nil {
@@ -517,8 +533,14 @@ func (c *clusterClient) nodes() []string {
 type nodes []NodeInfo
 
 type group struct {
-	nodes nodes
-	slots [][2]int64
+	nodes      nodes
+	slots      [][2]int64
+	primaryErr error
+}
+
+type unresolvedRange struct {
+	slots [2]int64
+	err   error // nil while waiting for an ordinary failover
 }
 
 func parseEndpoint(fallback, endpoint string, port int64) string {
@@ -568,15 +590,80 @@ func parseSlots(slots ValkeyMessage, defaultAddr string) map[string]group {
 	return groups
 }
 
+type slotPrimary struct {
+	addr string
+	id   string
+}
+
+// Only primary ownership is taken from SLOTS. Keep the SHARDS health, replica
+// list and TLS endpoints, even if the two replies differ during a failover.
+func slotOwners(reply ValkeyResult, defaultAddr string) ([]*slotPrimary, error) {
+	if err := reply.Error(); err != nil {
+		return nil, err
+	}
+	owners := make([]*slotPrimary, 16384)
+	conflict := &slotPrimary{addr: "?"}
+	for _, v := range reply.val.values() {
+		row := v.values()
+		if len(row) < 3 || !row[0].IsInt64() || !row[1].IsInt64() || row[0].intlen < 0 || row[1].intlen >= 16384 || row[0].intlen > row[1].intlen {
+			continue
+		}
+		node := row[2].values()
+		p := &slotPrimary{}
+		if len(node) >= 2 && (node[0].IsString() || node[0].IsNil()) && node[1].IsInt64() && node[1].intlen > 0 && node[1].intlen <= 65535 {
+			p.addr = parseEndpoint(defaultAddr, node[0].string(), node[1].intlen)
+			if len(node) > 2 {
+				p.id = node[2].string()
+			}
+		}
+		for i := row[0].intlen; i <= row[1].intlen; i++ {
+			if owners[i] != nil && *owners[i] != *p {
+				owners[i] = conflict
+			} else {
+				owners[i] = p
+			}
+		}
+	}
+	return owners, nil
+}
+
+func shardOwner(owners []*slotPrimary, slots [][2]int64, masters []slotPrimary) (string, error) {
+	var owner *slotPrimary
+	for _, r := range slots {
+		if r[0] < 0 || r[1] >= 16384 || r[0] > r[1] {
+			return "", errors.New("invalid SHARDS slot range")
+		}
+		for i := r[0]; i <= r[1]; i++ {
+			p := owners[i]
+			if p == nil || p.addr == "" {
+				return "", fmt.Errorf("incomplete ownership for slot %d", i)
+			}
+			if p.addr == "?" || (owner != nil && *p != *owner) {
+				return "", fmt.Errorf("conflicting owners at slot %d", i)
+			}
+			owner = p
+		}
+	}
+	for _, master := range masters {
+		if master.addr == owner.addr && (master.id == "" || owner.id == "" || master.id == owner.id) {
+			return master.addr, nil
+		}
+	}
+	return "", fmt.Errorf("owner %s does not match a reachable online primary in SHARDS", owner.addr)
+}
+
 // parseShards - map valkey shards for each valkey nodes/addresses
 // defaultAddr is needed in case the node does not know its own IP
-// Shards with advertised slots, online replicas, and no online primary are
-// reported in replicaGroups.
-func parseShards(shards ValkeyMessage, defaultAddr string, tls bool) (map[string]group, []group) {
+// replicaGroups contains shards without a usable primary, including failed
+// ownership checks even if the shard has no replicas.
+func parseShards(shards ValkeyMessage, defaultAddr string, tls bool, getSlots func() ValkeyResult) (map[string]group, []group) {
 	groups := make(map[string]group, len(shards.values()))
 	var replicaGroups []group
+	var owners []*slotPrimary
+	var slotsErr error
 	for _, v := range shards.values() {
 		m := -1
+		masters := make([]slotPrimary, 0, 1)
 		shard, _ := v.AsMap()
 		shardSlots := shard["slots"]
 		shardNodes := shard["nodes"]
@@ -599,18 +686,46 @@ func parseShards(shards ValkeyMessage, defaultAddr string, tls bool) (map[string
 			if tls && dict["tls-port"].intlen > 0 {
 				port = dict["tls-port"].intlen
 			}
-			dictEndpoint := dict["endpoint"]
-			if dst := parseEndpoint(defaultAddr, dictEndpoint.string(), port); dst != "" {
-				if dictRole := dict["role"]; dictRole.string() == "master" {
-					m = len(g.nodes)
+			endpoint, role, id := dict["endpoint"], dict["role"], dict["id"]
+			dst := parseEndpoint(defaultAddr, endpoint.string(), port)
+			if role.string() == "master" && len(g.slots) > 0 {
+				// Count even a primary with endpoint "?": dropping it first can
+				// leave the old primary as the only apparent choice after TAKEOVER.
+				masters = append(masters, slotPrimary{addr: dst, id: id.string()})
+				if len(masters) > 1 {
+					continue
 				}
-				g.nodes = append(g.nodes, NodeInfo{Addr: dst})
+			} else if dst == "" {
+				continue
 			}
+			if role.string() == "master" {
+				m = len(g.nodes)
+			}
+			g.nodes = append(g.nodes, NodeInfo{Addr: dst})
+		}
+		if len(masters) > 1 {
+			// Ask the SHARDS source at most once per refresh, including on error.
+			if owners == nil && slotsErr == nil {
+				owners, slotsErr = slotOwners(getSlots(), defaultAddr)
+			}
+			err := slotsErr
+			var addr string
+			if err == nil {
+				addr, err = shardOwner(owners, g.slots, masters)
+			}
+			if err != nil {
+				g.primaryErr = fmt.Errorf("multiple online primaries in CLUSTER SHARDS; CLUSTER SLOTS: %w", err)
+			}
+			g.nodes[m].Addr = addr
+		}
+		if m >= 0 && g.nodes[m].Addr == "" {
+			g.nodes = slices.Delete(g.nodes, m, m+1)
+			m = -1
 		}
 		if m >= 0 {
 			g.nodes[0], g.nodes[m] = g.nodes[m], g.nodes[0]
 			groups[g.nodes[0].Addr] = g
-		} else if len(g.slots) > 0 && len(g.nodes) > 0 {
+		} else if len(g.slots) > 0 && (len(g.nodes) > 0 || g.primaryErr != nil) {
 			replicaGroups = append(replicaGroups, g)
 		}
 	}
@@ -695,10 +810,14 @@ const noSlotRetryInterval = 100 * time.Millisecond
 // waitForPrimary pauses before the next refresh when every slot without a route belongs to a
 // shard that has no online primary yet. Nothing has been sent at this point.
 func (c *clusterClient) waitForPrimary(ctx context.Context, repick func() bool, slots ...uint16) error {
-	if !c.retry || !c.unresolvedOnly(slots) {
+	wait, failure := c.unresolvedOnly(slots)
+	if !c.retry || !wait {
 		// A refresh or MOVED may have supplied a route since the failed pick.
 		if repick() {
 			return nil
+		}
+		if failure != nil {
+			return failure
 		}
 		return ErrNoSlot
 	}
@@ -722,13 +841,12 @@ func (c *clusterClient) waitForPrimary(ctx context.Context, repick func() bool, 
 	return nil
 }
 
-// unresolvedOnly reports whether every slot without a primary is advertised by a shard that has no online primary.
-func (c *clusterClient) unresolvedOnly(slots []uint16) bool {
+// unresolvedOnly reports whether every missing primary is awaiting promotion.
+// Failed SLOTS checks are not elections: preserve their cause instead of
+// waiting indefinitely or reporting an unassigned slot.
+func (c *clusterClient) unresolvedOnly(slots []uint16) (bool, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	if c.unresolved == nil {
-		return false
-	}
 	found := false
 	for _, slot := range slots {
 		if slot == cmds.InitSlot || c.wslots[slot] != nil {
@@ -736,17 +854,20 @@ func (c *clusterClient) unresolvedOnly(slots []uint16) bool {
 		}
 		advertised := false
 		for _, r := range c.unresolved {
-			if int64(slot) >= r[0] && int64(slot) <= r[1] {
+			if int64(slot) >= r.slots[0] && int64(slot) <= r.slots[1] {
+				if r.err != nil {
+					return false, r.err
+				}
 				advertised = true
 				break
 			}
 		}
 		if !advertised {
-			return false
+			return false, nil
 		}
 		found = true
 	}
-	return found
+	return found, nil
 }
 
 func (c *clusterClient) redirectOrNew(addr string, prev conn, slot uint16, mode RedirectMode) conn {
@@ -1001,7 +1122,7 @@ func (c *clusterClient) _pickMulti(multi []Completed) (retries *connretry, init 
 		}
 		cc := c.wslots[cmd.Slot()]
 		if cc == nil {
-			return nil, false
+			return nil, init
 		}
 		count.m[cc]++
 	}
@@ -1043,6 +1164,27 @@ func (c *clusterClient) _pickMulti(multi []Completed) (retries *connretry, init 
 	return retries, init
 }
 
+// missingSlots is only called after a batch failed its routing preflight.
+// A read that already has a replica route does not need its shard's primary;
+// a batch with keyless commands (including MULTI/EXEC) is pinned to a primary.
+func (c *clusterClient) missingSlots(n int, hasInit bool, command func(int) Completed) []uint16 {
+	slots := make([]uint16, 0, n)
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	for i := range n {
+		cmd := command(i)
+		slot := cmd.Slot()
+		if slot == cmds.InitSlot || c.wslots[slot] != nil {
+			continue
+		}
+		if !hasInit && c.rslots != nil && len(c.rslots[slot]) > 0 && c.toReplica(cmd) {
+			continue
+		}
+		slots = append(slots, slot)
+	}
+	return slots
+}
+
 func (c *clusterClient) pickMulti(ctx context.Context, multi []Completed) (*connretry, bool, error) {
 	conns, hasInit := c._pickMulti(multi)
 	if conns != nil {
@@ -1055,10 +1197,7 @@ func (c *clusterClient) pickMulti(ctx context.Context, multi []Completed) (*conn
 		if conns, hasInit = c._pickMulti(multi); conns != nil {
 			return conns, hasInit, nil
 		}
-		slots := make([]uint16, len(multi))
-		for i, cmd := range multi {
-			slots[i] = cmd.Slot()
-		}
+		slots := c.missingSlots(len(multi), hasInit, func(i int) Completed { return multi[i] })
 		if err := c.waitForPrimary(ctx, func() bool {
 			conns, hasInit = c._pickMulti(multi)
 			return conns != nil
@@ -1641,10 +1780,7 @@ func (c *clusterClient) pickMultiCache(ctx context.Context, multi []CacheableTTL
 		if conns = c._pickMultiCache(multi); conns != nil {
 			return conns, nil
 		}
-		slots := make([]uint16, len(multi))
-		for i, cmd := range multi {
-			slots[i] = cmd.Cmd.Slot()
-		}
+		slots := c.missingSlots(len(multi), false, func(i int) Completed { return Completed(multi[i].Cmd) })
 		if err := c.waitForPrimary(ctx, func() bool {
 			conns = c._pickMultiCache(multi)
 			return conns != nil
