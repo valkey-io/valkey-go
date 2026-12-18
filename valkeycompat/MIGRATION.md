@@ -229,7 +229,7 @@ Four immediate differences to notice:
 | `IdentitySuffix` | `ClientSetInfo: []string{"my-lib", "1.0.0"}` | Two-element slice `[libName, libVer]` sets custom `CLIENT SETINFO` `LIB-NAME`/`LIB-VER` values. |
 | `Protocol: 2` | `AlwaysRESP2: true` + `DisableCache: true` | `valkey-go` defaults to RESP3 with client-side caching enabled. |
 | `Dialer` | `DialCtxFn` or `DialFn` | `DialCtxFn` receives `ctx`, address, `*net.Dialer`, and `*tls.Config`. |
-| `MaxRetries` (default `3`; Cluster uses `MaxRedirects`) | `DisableRetry` + `RetryDelay` | Unlike `go-redis` (which retries all commands, writes included, up to `MaxRetries`), `valkey-go` retries **only read-only commands** (plus native commands marked `.ToRetryable()`) with **no attempt limit**, continuing with exponential backoff + equal jitter (up to `1s`) until the `ctx` deadline (indefinitely if `ctx` has no deadline). Writes fail immediately on connection errors. Set `DisableRetry: true` to disable retries, or provide `RetryDelay` returning `-1` (any `< 0`) once `attempts > N` (`attempts` is 1-based, so `attempts > 3` caps at 3 retries like `MaxRetries`; returning `0` retries immediately). |
+| `MaxRetries` (default `3`; Cluster uses `MaxRedirects`) | `DisableRetry` + `RetryDelay` | Unlike `go-redis` (which retries all commands, writes included, up to `MaxRetries`), `valkey-go` retries **only read-only commands** (plus native commands marked `.ToRetryable()`) with **no attempt limit**, continuing with exponential backoff + equal jitter (up to `1s`) until the `ctx` deadline (indefinitely if `ctx` has no deadline). Writes fail immediately on connection errors, and in Standalone or Sentinel pipelines (`DoMulti`), automatic retry applies only when every command in the batch is retryable (a mixed `SET`/`GET` pipeline does not auto-retry the `GET`; Cluster `DoMulti` evaluates retryability per command). Set `DisableRetry: true` to disable retries, or provide `RetryDelay` returning `-1` (any `< 0`) once `attempts > N` (`attempts` is 1-based, so `attempts > 3` caps at 3 retries like `MaxRetries`; returning `0` retries immediately). |
 | `MinRetryBackoff` / `MaxRetryBackoff` | `RetryDelay` | Custom backoff `func(attempts int, cmd valkey.Completed, err error) time.Duration`. |
 | `ConnMaxLifetime` (`MaxConnAge` in v8) | `ConnLifetime` | Recycles pipelined connections after this duration (dedicated and blocking connections are not closed). |
 | `TLSConfig` | `TLSConfig` | Standard `*tls.Config`; see [Section 3.6](#36-tls-and-in-transit-encryption). |
@@ -429,7 +429,7 @@ defer client.Close()
 
 ### 4.1 Pipelining
 
-Explicit pipelining works the same way as in `go-redis` and fans out **keyed** commands across Cluster shards automatically (see the Cluster keyless-command and `TxPipeline` limits below):
+Explicit pipelining works the same way as in `go-redis` and fans out **single-slot keyed** commands across Cluster shards automatically (see the Cluster cross-slot and `TxPipeline` limits below):
 
 ```go
 var (
@@ -468,7 +468,7 @@ for _, cmd := range getCmds {
 
 Migration notes for pipelines:
 
-- **Cluster mode cross-slot limits (panics):** A plain `Pipeline` containing only keyed commands fans out across hash slots safely. However, mixing any keyless command (`Ping`, `Publish`, `Echo`, …) with keys from two or more slots panics in `Exec` with `"Mixing no-slot and cross slot commands in DoMulti is prohibited"`. Likewise, a `TxPipeline` / `TxPipelined` batch spanning multiple slots panics with the same message because `Exec` adds keyless `MULTI`/`EXEC` (whereas `go-redis` returns `ErrCrossSlot`); keep all keys in a Cluster `TxPipeline` in the same hash slot (using `{hash_tag}` keys).
+- **Cluster mode cross-slot limits (panics):** A plain `Pipeline` containing only single-slot keyed commands fans out across hash slots safely. Each individual command in the batch must still use keys from only one slot—for example, queuing a multi-key `pipe.Del(ctx, "{a}:1", "{b}:2")` or `pipe.MGet(...)` across slots panics immediately before `Exec` with `"multi key command with different key slots are not allowed"` (split cross-slot `Del`/`MGet` into per-key commands when independent execution is acceptable). Mixing any keyless command (`Ping`, `Publish`, `Echo`, …) with keys from two or more slots panics in `Exec` with `"Mixing no-slot and cross slot commands in DoMulti is prohibited"`. Likewise, a `TxPipeline` / `TxPipelined` batch spanning multiple slots panics with the same message because `Exec` adds keyless `MULTI`/`EXEC` (whereas `go-redis` returns `ErrCrossSlot`); keep all keys in a Cluster `TxPipeline` in the same hash slot (using `{hash_tag}` keys).
 - **Capture typed command handles** (`getCmd := pipe.Get(...)`) rather than iterating the returned `[]valkeycompat.Cmder` slice with type assertions, because `valkeycompat.Cmder` only exposes `Err() error` and `SetErr(error)`.
 - **Partial errors:** Just like `go-redis`, `Exec` returns the error of the first failed command (including `valkeycompat.Nil` if any `GET` missed), while all other commands in the batch still populate their individual `*Cmd` results.
 - **`Len()`, `Discard()`, and `Do()`** are all supported on `valkeycompat.Pipeliner`.
@@ -1001,7 +1001,7 @@ Memorystore-specific migration notes (see the [`valkeygcp` README](https://githu
 Use one of three safe patterns in Cluster mode:
 
 1. **Co-locate related keys with hash tags:** `{user:42}:profile` and `{user:42}:settings` hash to the same slot (required for `Watch`, `TxPipeline`, and multi-key commands).
-2. **Use `rdb.Pipelined(...)` with keyed commands only:** Plain pipelines automatically fan out per-key commands (`pipe.Get`, `pipe.Del`, `pipe.Set`) across cluster shards without panicking, provided no keyless command (`Ping`, `Publish`, `Echo`, …) is mixed into a multi-slot batch.
+2. **Use `rdb.Pipelined(...)` with single-slot keyed commands only (when independent execution is acceptable):** Plain pipelines automatically fan out per-key commands (`pipe.Get`, `pipe.Del`, `pipe.Set`) across cluster shards without panicking, provided each individual command stays within one slot and no keyless command (`Ping`, `Publish`, `Echo`, …) is mixed into a multi-slot batch. (Pipelines do not replace atomic multi-key commands such as `MSet` or optimistic locking with `Watch`.)
 3. **Use native multi-slot helpers:** `valkey.MGet(rdb.Client(), ctx, keys)` and `valkey.MGetCache(rdb.Client(), ctx, ttl, keys)` split keys by slot and execute in parallel.
 
 ### 5.3 Explicit `panic()` Sites in `valkeycompat`
@@ -1129,7 +1129,7 @@ func (s *OrderService) GetProductTitle(ctx context.Context, sku string) (string,
 	return s.rdb.Cache(time.Minute).Get(ctx, fmt.Sprintf("{%s}:title", sku)).Result()
 }
 
-// BatchHydrate uses Pipelined so multi-key reads work in Cluster mode without cross-slot panics.
+// BatchHydrate pipelines independent single-key GETs so cross-slot batch reads work in Cluster mode without cross-slot panics.
 func (s *OrderService) BatchHydrate(ctx context.Context, skus []string) (map[string]string, error) {
 	cmds := make(map[string]*valkeycompat.StringCmd, len(skus))
 	_, err := s.rdb.Pipelined(ctx, func(pipe valkeycompat.Pipeliner) error {
@@ -1374,7 +1374,7 @@ fmt.Println("slowlog entries:", len(entries))
 | :--- | :--- | :--- |
 | `NewClient` fails with `NOPERM ... 'client\|tracking'` | Default client-side caching sends `CLIENT TRACKING ON OPTIN` on connect, which the ACL user cannot run. | Grant `+client\|tracking` to the ACL user, or set `ClientOption.DisableCache: true`. |
 | Cluster queries fail with `MOVED <slot> <addr>` | Single `InitAddress` + ACL blocking `cluster\|shards` caused `NewClient` to fall back to standalone mode. | Grant `+cluster\|shards` (and `+cluster\|slots` for older servers) in the ACL policy. |
-| `panic: multi key command with different key slots are not allowed` | Multi-key command (`MGet`, `Del`, `Exists`, `MSet`, `Watch`) crossed hash slots in Cluster mode. | Use `{hash_tag}` keys, switch to a keyed-only `rdb.Pipelined(...)`, or call `valkey.MGet` / `valkey.MGetCache`. |
+| `panic: multi key command with different key slots are not allowed` | A multi-key command (`MGet`, `Del`, `Exists`, `MSet`, `Watch`, …) used keys from different Cluster hash slots (including when queued inside a `Pipeline`). | Co-locate keys with a `{hash_tag}` (or redesign the flow) when single-command atomicity or optimistic locking is required (`Watch`, `MSet`, atomic multi-key ops). For cross-slot `MGet`, use `valkey.MGet` / `valkey.MGetCache`. For independent per-key ops (`Get`, `Del`, `Exists`), issue separate single-slot commands in a keyed-only `rdb.Pipelined(...)`; this does not preserve single-command atomicity or `Watch` semantics. |
 | `panic: Mixing no-slot and cross slot commands in DoMulti is prohibited` | A Cluster `Pipeline` mixed a keyless command (`Ping`, `Publish`, `Echo`, …) with keys from 2+ slots, or a `TxPipeline` spanned multiple slots (`MULTI`/`EXEC` are keyless). | Keep keyless commands out of multi-slot pipelines, and keep all `TxPipeline` keys in a single `{hash_tag}` slot. |
 | Frequent `context deadline exceeded` right after migration | `go-redis` ignored short `ctx` deadlines (`ContextTimeoutEnabled: false`); `valkey-go` enforces them on command execution. | Increase per-call `context.WithTimeout` budgets to reflect actual network and command latency. |
 | Missing-key checks stop matching | Code compared `err.Error() == "redis: nil"` instead of sentinel identity. | Use `errors.Is(err, valkeycompat.Nil)` or `valkey.IsValkeyNil(err)`. |
