@@ -130,8 +130,10 @@ func _newPipe(ctx context.Context, connFn func(context.Context) (net.Conn, error
 		optIn: isOptIn(option.ClientTrackingOptions),
 	}
 	if !nobg {
-		switch queueTypeFromEnv {
-		case queueTypeFlowBuffer:
+		switch {
+		case option.AdaptiveQueue || queueTypeFromEnv == queueTypeAdaptive:
+			p.queue = newAdaptiveQueue(option.RingScaleEachConn)
+		case queueTypeFromEnv == queueTypeFlowBuffer:
 			p.queue = newFlowBuffer(option.RingScaleEachConn)
 		default:
 			p.queue = newRing(option.RingScaleEachConn)
