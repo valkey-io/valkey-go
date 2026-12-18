@@ -12208,6 +12208,24 @@ func TestClusterDoMultiTransactionNeverGoesToReplica(t *testing.T) {
 	}
 }
 
+func TestIsExec(t *testing.T) {
+	b := cmds.NewBuilder(cmds.NoSlot)
+	for _, tc := range []struct {
+		cmd  Completed
+		want bool
+	}{
+		{cmd: b.Exec().Build(), want: true},
+		{cmd: b.Exec().Ifeq("k").Value("v").Build(), want: true},
+		{cmd: b.Exec().Ifne("k").Value("v").Nx("k2").Xx("k3").Build(), want: true},
+		{cmd: b.Multi().Build(), want: false},
+		{cmd: b.Get().Key("EXEC").Build(), want: false},
+	} {
+		if got := isExec(tc.cmd); got != tc.want {
+			t.Errorf("isExec(%q) = %v, want %v", tc.cmd.Commands(), got, tc.want)
+		}
+	}
+}
+
 // TestClusterDoMultiTransactionStaysCoherent unit-tests rebucketRetries
 // directly. The DoMulti retry envelope's Redirects branch pre-empts the
 // RetryDelay branch whenever a transaction is detected in retries.m (see the

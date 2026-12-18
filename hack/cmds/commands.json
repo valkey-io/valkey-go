@@ -2155,6 +2155,51 @@
   },
   "EXEC": {
     "summary": "Execute all commands issued after MULTI",
+    "arguments": [
+      {
+        "type": "oneof",
+        "optional": true,
+        "multiple": true,
+        "arguments": [
+          {
+            "arguments": [
+              {
+                "command": "IFEQ",
+                "name": "key",
+                "type": "key"
+              },
+              {
+                "name": "value",
+                "type": "string"
+              }
+            ]
+          },
+          {
+            "arguments": [
+              {
+                "command": "IFNE",
+                "name": "key",
+                "type": "key"
+              },
+              {
+                "name": "value",
+                "type": "string"
+              }
+            ]
+          },
+          {
+            "command": "NX",
+            "name": "key",
+            "type": "key"
+          },
+          {
+            "command": "XX",
+            "name": "key",
+            "type": "key"
+          }
+        ]
+      }
+    ],
     "since": "1.2.0",
     "group": "transactions"
   },
