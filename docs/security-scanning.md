@@ -13,7 +13,7 @@ If you find a vulnerability, don't open a public issue or pull request. Report i
 | gosec | Risky code patterns, such as weak crypto or unchecked errors. | No |
 | govulncheck | Whether the code calls a function with a published Go vulnerability, in a dependency or in the Go standard library. | Yes |
 | OSV-Scanner | The versions in each `go.mod` against the [OSV.dev](https://osv.dev) vulnerability database. | Yes |
-| CodeQL | Security queries that follow how data moves through the code. valkey-go's CI already runs it on every push and pull request (`.github/workflows/codeql.yml`). | Only to download it |
+| CodeQL | Security queries that follow how data moves through the code. GitHub also runs it on valkey-go's `main` branch, but not on pull requests from forks. | Only to download it |
 | Go fuzzing | Crashes, found by feeding random input to a function. Comes with Go. | No |
 
 ## Install the tools
@@ -30,7 +30,7 @@ These are the versions this guide was tested with; `@latest` installs the newest
 
 ### RDMA headers (only for valkeyrdma)
 
-valkeyrdma contains C code, so the tools that compile it (govulncheck, and CodeQL for C/C++) need the RDMA development headers. Without them, govulncheck reports `could not import C` for valkeyrdma only, and checks the other 15 modules normally.
+valkeyrdma contains C code, so on Linux the tools that compile it (`go vet`, staticcheck, gosec, govulncheck, and CodeQL for C/C++) need the RDMA development headers. Without them, the Go tools print `fatal error: rdma/rdma_cma.h: No such file or directory` for valkeyrdma and can't fully check it; the other 15 modules are checked normally.
 
 ```sh
 sudo apt-get install -y libibverbs-dev librdmacm-dev
@@ -64,22 +64,15 @@ The bundle contains the CodeQL program and the standard queries; it takes about 
 
 ## Run the scanners
 
-### All at once
-
 From the root of a valkey-go checkout:
 
 ```sh
-bash .github/scripts/security-scan.sh . /tmp/valkey-scan-logs
-```
-
-The script runs `go vet`, staticcheck, gosec, govulncheck and OSV-Scanner. For each one it prints what it checks, the result for each module it covers, and the path of its full log. `go vet` and staticcheck cover only the root module, like valkey-go's CI. It ends with a summary table and saves everything it printed as `summary.txt` in the output folder. It needs bash 4 or later, takes a few minutes, and only reads the checkout. [jq](https://jqlang.org/) is optional: with it, the OSV-Scanner step lists the advisories for each module.
-
-### One at a time
-
-```sh
-# go vet and staticcheck run in the root module, as in valkey-go's CI (dockertest.sh)
-go vet ./...
-staticcheck -checks "all,-ST1000,-ST1003,-ST1012,-ST1016,-ST1020,-ST1021,-U1000" ./...
+# go vet and staticcheck run in every module, as in valkey-go's CI (dockertest.sh);
+# CI ignores staticcheck lines from _test.go files
+for d in $(find . -name go.mod -exec dirname {} \; | sort); do
+  echo "== $d"
+  (cd "$d" && { go vet ./...; staticcheck -checks "all,-ST1000,-ST1003,-ST1012,-ST1016,-ST1020,-ST1021,-U1000" ./...; })
+done
 
 # gosec, from the root, covers every folder; test files are skipped
 gosec -fmt=text -color=false ./...
@@ -97,6 +90,8 @@ osv-scanner scan source -r --all-vulns .   # also lists advisories for code that
 Exit codes: gosec, staticcheck and OSV-Scanner exit with 1 when they report something. govulncheck fails only when the code calls a vulnerable function; an advisory for a dependency whose vulnerable code isn't called is shown, but it still exits with 0.
 
 ### CodeQL
+
+GitHub already runs CodeQL on valkey-go through code scanning's default setup (`.github/workflows/codeql.yml` is disabled): it checks the Go code and the GitHub Actions workflows with the `security-extended` queries, on every push to `main` and once a week. It doesn't scan pull requests from forks, or valkeyrdma's C code, so run it locally to check a change before it's merged.
 
 Go, for all 16 modules:
 
@@ -118,7 +113,7 @@ codeql database analyze /tmp/codeql_db_cpp codeql/cpp-queries:codeql-suites/cpp-
 ```
 
 - `database create` reads the code (for C, it watches it being compiled) and saves it as a database. `go build -a` recompiles every file, so CodeQL sees the C code.
-- `database analyze` runs the queries and saves the results as SARIF. `security-and-quality` is the suite valkey-go's CI uses.
+- `database analyze` runs the queries and saves the results as SARIF. The `security-and-quality` suite contains all the `security-extended` queries that GitHub runs, plus code-quality queries.
 - `database interpret-results` writes the same results as a CSV table.
 
 Delete the databases afterwards: `rm -rf /tmp/codeql_db_go /tmp/codeql_db_cpp`.
