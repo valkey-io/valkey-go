@@ -12584,7 +12584,7 @@ func TestClusterClientSendToReplicasConnsSurviveFailover(t *testing.T) {
 	}
 }
 
-func TestClusterNoSlotDoesNotAmplifyRefresh(t *testing.T) {
+func TestClusterNoSlotRefreshCap(t *testing.T) {
 	defer ShouldNotLeak(SetupLeakDetection())
 	var refreshes atomic.Int32
 	m := &mockConn{DoFn: func(cmd Completed) ValkeyResult {
@@ -12597,7 +12597,7 @@ func TestClusterNoSlotDoesNotAmplifyRefresh(t *testing.T) {
 	client, err := newClusterClient(
 		&ClientOption{
 			InitAddress:   []string{":0"},
-			ClusterOption: ClusterOption{LazyRefreshOnNoSlot: true},
+			ClusterOption: ClusterOption{PreferInitAddressRefresh: true},
 		},
 		func(dst string, opt *ClientOption) conn { return m },
 		newRetryer(defaultRetryDelayFn),
@@ -12613,39 +12613,16 @@ func TestClusterNoSlotDoesNotAmplifyRefresh(t *testing.T) {
 			t.Fatalf("unexpected err %v", err)
 		}
 	}
-	if delta := refreshes.Load() - before; delta > 1 {
-		t.Fatalf("expected at most 1 refresh for 20 ErrNoSlot requests, got %d", delta)
+	if delta := refreshes.Load() - before; delta != 1 {
+		t.Fatalf("expected 1 refresh for 20 ErrNoSlot requests, got %d", delta)
 	}
-}
 
-func TestClusterNoSlotSyncRefreshByDefault(t *testing.T) {
-	defer ShouldNotLeak(SetupLeakDetection())
-	var refreshes atomic.Int32
-	m := &mockConn{DoFn: func(cmd Completed) ValkeyResult {
-		if cmd.Commands()[0] == "CLUSTER" {
-			refreshes.Add(1)
-			return singleSlotResp
-		}
-		return ValkeyResult{}
-	}}
-	client, err := newClusterClient(
-		&ClientOption{InitAddress: []string{":0"}},
-		func(dst string, opt *ClientOption) conn { return m },
-		newRetryer(defaultRetryDelayFn),
-	)
-	if err != nil {
+	time.Sleep(noSlotRetryInterval + 20*time.Millisecond)
+	if err := client.Do(context.Background(), client.B().Get().Key("a").Build()).Error(); err != ErrNoSlot {
 		t.Fatalf("unexpected err %v", err)
 	}
-	defer client.Close()
-
-	before := refreshes.Load()
-	for range 5 {
-		if err := client.Do(context.Background(), client.B().Get().Key("a").Build()).Error(); err != ErrNoSlot {
-			t.Fatalf("unexpected err %v", err)
-		}
-	}
-	if delta := refreshes.Load() - before; delta < 5 {
-		t.Fatalf("expected synchronous refresh by default (>= 5), got %d", delta)
+	if delta := refreshes.Load() - before; delta != 2 {
+		t.Fatalf("expected 2 refreshes after noSlotRetryInterval, got %d", delta)
 	}
 }
 
