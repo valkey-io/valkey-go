@@ -373,14 +373,6 @@ type ClusterOption struct {
 	// Enable this ONLY if your engine's CLUSTER SHARDS is fixed: Valkey >= 7.2.6 or Redis >= 8.0.
 	// Do NOT enable it on Redis 7.x: its CLUSTER SHARDS returns wrong topology after a failover.
 	PreferClusterShards bool
-
-	// LazyRefreshOnNoSlot makes a request for a slot with no node schedule a background topology
-	// refresh instead of running one synchronously, so concurrent requests share one pending refresh.
-	// The request fails with ErrNoSlot without waiting, unless retries are enabled and the slot's
-	// shard is listed without an online primary; then it waits for that refresh until its context
-	// is done. The refresh starts after a random delay of up to 1s (up to 30s on clusters of 1000+
-	// nodes), so requests to newly assigned slots can fail with ErrNoSlot during that delay.
-	LazyRefreshOnNoSlot bool
 }
 
 // StandaloneOption is the options for the standalone client.
