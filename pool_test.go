@@ -656,3 +656,42 @@ func TestPoolWithCtxTimeout(t *testing.T) {
 		wg.Wait()
 	})
 }
+
+// TestPoolAcquireCtxCancelWakesWaiter guards against a lost wakeup in Acquire: when the pool is
+// exhausted, a cancelled context must always wake its waiter, however closely the cancellation
+// races with the waiter going to sleep on the cond. This is a stress test of a nanosecond-wide
+// window, so it is not guaranteed to fail on every run if the broadcast regresses to being
+// issued without the lock.
+func TestPoolAcquireCtxCancelWakesWaiter(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+
+	p := newPool(1, dead, 0, 0, func(context.Context) wire { return &mockWire{} })
+	held := p.Acquire(context.Background()) // exhaust the pool so that every later Acquire has to wait
+	if err := held.Error(); err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+
+	for i := 0; i < 20000; i++ {
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan wire, 1)
+		go func() { done <- p.Acquire(ctx) }()
+
+		// vary how far the waiter has progressed when the cancellation arrives
+		for j := i % 64; j > 0; j-- {
+			runtime.Gosched()
+		}
+		cancel()
+
+		select {
+		case w := <-done:
+			if err := w.Error(); !errors.Is(err, context.Canceled) {
+				t.Fatalf("iteration %d: unexpected err: %v", i, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("iteration %d: Acquire was not woken by its cancelled context", i)
+		}
+	}
+
+	p.Store(held)
+	p.Close()
+}
