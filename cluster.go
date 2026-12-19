@@ -1003,19 +1003,16 @@ func isExec(cmd Completed) bool {
 
 // endsTransaction identifies replies that close an open transaction during lifetime recovery.
 func endsTransaction(cmd Completed, resp ValkeyResult) bool {
-	args := cmd.Commands()
-	if len(args) == 0 {
-		return false
+	if args := cmd.Commands(); len(args) > 0 {
+		switch strings.ToUpper(args[0]) {
+		case "EXEC":
+			// Valkey also aborts the transaction when EXEC has the wrong arity.
+			return true
+		case "DISCARD", "RESET":
+			return len(args) == 1 && resp.Error() == nil
+		}
 	}
-	switch strings.ToUpper(args[0]) {
-	case "EXEC":
-		// Valkey also aborts the transaction when EXEC has the wrong arity.
-		return true
-	case "DISCARD", "RESET":
-		return len(args) == 1 && resp.Error() == nil
-	default:
-		return false
-	}
+	return false
 }
 
 func (c *clusterClient) doresultfn(
