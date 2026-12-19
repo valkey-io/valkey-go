@@ -1029,9 +1029,12 @@ availability_zone:us-west-1a
 			close(blocked)
 			<-unblock
 			blpop.Reply(slicemsg('*', []ValkeyMessage{strmsg('+', "k"), strmsg('+', "v")}))
-			// The AUTH that timed out behind BLPOP is still applied.
+			// The AUTH that timed out behind BLPOP is still applied, followed
+			// by its hidden PING and then the test's PING.
 			mock.Expect("AUTH", "ua", "pa2").
 				ReplyString("OK")
+			mock.Expect("PING").
+				ReplyString("PONG")
 			mock.Expect("PING").
 				ReplyString("PONG")
 			close(refreshDone)
@@ -1116,6 +1119,8 @@ availability_zone:us-west-1a
 			close(refreshRead)
 			<-authReply
 			auth.ReplyString("OK")
+			mock.Expect("PING"). // the hidden PING after the AUTH
+						ReplyString("PONG")
 			mock.Expect("PING").
 				ReplyString("PONG")
 			close(refreshDone)

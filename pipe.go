@@ -33,12 +33,20 @@ func isUnsubReply(msg *ValkeyMessage) bool {
 	// ex. NOPERM User limited-user has no permissions to run the 'ping' command
 	// ex. LOADING server is loading the dataset in memory
 	// ex. BUSY
-	if msg.typ == '-' && (strings.HasPrefix(msg.string(), "LOADING") || strings.HasPrefix(msg.string(), "BUSY") || strings.Contains(msg.string(), "'ping'")) {
+	// ex. MASTERDOWN Link with MASTER is down and replica-serve-stale-data is set to 'no'.
+	if msg.typ == '-' && (strings.HasPrefix(msg.string(), "LOADING") || strings.HasPrefix(msg.string(), "BUSY") || strings.HasPrefix(msg.string(), "MASTERDOWN") || strings.Contains(msg.string(), "'ping'")) {
 		msg.typ = '+'
 		msg.setString("PONG")
 		return true
 	}
 	return msg.string() == "PONG" || (len(msg.values()) != 0 && msg.values()[0].string() == "pong")
+}
+
+// isPingAfterReply checks if msg is the reply of the hidden PING written after a command that got
+// a reply of its own. It is QUEUED if the PING was sent inside a MULTI, for example when a
+// credential refresh lands between a dedicated client's MULTI and EXEC.
+func isPingAfterReply(msg *ValkeyMessage) bool {
+	return isUnsubReply(msg) || (msg.typ == typeSimpleString && msg.string() == "QUEUED")
 }
 
 type wire interface {
@@ -599,7 +607,7 @@ func (p *pipe) _backgroundWrite() (err error) {
 		}
 		for _, cmd := range multi {
 			err = writeCmd(p.w, cmd.Commands())
-			if cmd.IsUnsub() { // See https://github.com/redis/rueidis/pull/691
+			if cmd.PingAfter() { // See https://github.com/redis/rueidis/pull/691
 				err = writeCmd(p.w, cmds.PingCmd.Commands())
 			}
 		}
@@ -690,7 +698,7 @@ func (p *pipe) _backgroundRead() (err error) {
 					unsub = false
 					continue
 				}
-				if skipUnsubReply && isUnsubReply(&msg) {
+				if skipUnsubReply && isPingAfterReply(&msg) {
 					skipUnsubReply = false
 					continue
 				}
@@ -760,12 +768,12 @@ func (p *pipe) _backgroundRead() (err error) {
 			msg = ValkeyMessage{} // override successful subscribe/unsubscribe response to empty
 		} else if multi[ff].NoReply() && msg.string() == "QUEUED" {
 			panic(multiexecsub)
-		} else if multi[ff].IsUnsub() && !isUnsubReply(&msg) {
+		} else if multi[ff].PingAfter() && !isUnsubReply(&msg) {
 			// See https://github.com/redis/rueidis/pull/691
 			skipUnsubReply = true
 		} else if skipUnsubReply {
 			// See https://github.com/redis/rueidis/pull/691
-			if !isUnsubReply(&msg) {
+			if !isPingAfterReply(&msg) {
 				return protocolBug(&msg, multi[ff].Commands()[0])
 			}
 			skipUnsubReply = false
@@ -909,7 +917,14 @@ func (p *pipe) refreshAuth(authFn func(AuthCredentialsContext) (AuthCredentials,
 			ctx, cancel = context.WithTimeout(ctx, p.timeout)
 			defer cancel()
 		}
-		cmd := cmds.NewCompleted(args)
+		// When the AUTH is pipelined, a hidden PING follows it, like an
+		// UNSUBSCRIBE, because the server may never reply to it: Redis 7.2+ and
+		// Valkey before 8.1.3 drop a rejected AUTH's error when the connection
+		// has other replies pending (redis/redis#15640), and a module auth may
+		// leave an AUTH on a subscribed RESP3 connection unanswered
+		// (valkey-io/valkey#4862). The reader then takes the PING's reply as
+		// the AUTH's, instead of shifting every later reply by one.
+		cmd := cmds.NewPingAfterCompleted(args)
 		// The reply is ignored. The AUTH can fail while the connection is
 		// still fine: behind a blocking command it hits ConnWriteTimeout, like
 		// the background PING, and is applied once the blocking command

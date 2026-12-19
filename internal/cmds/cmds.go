@@ -12,7 +12,8 @@ const (
 	noRetTag     = uint16(1<<12) | readonly | pipeTag // make noRetTag can also be retried and auto pipelining
 	mtGetTag     = uint16(1<<11) | readonly           // make mtGetTag can also be retried
 	scrRoTag     = uint16(1<<10) | readonly           // make scrRoTag can also be retried
-	unsubTag     = uint16(1<<9) | noRetTag
+	pingAfterTag = uint16(1 << 9)                     // write a hidden PING after the command, see https://github.com/redis/rueidis/pull/691
+	unsubTag     = pingAfterTag | noRetTag
 	pipeTag      = uint16(1 << 8) // make blocking mode request can use auto pipelining
 	retryableTag = uint16(1 << 7) // make command retryable
 	// staticTTLTag marks a cacheable command whose reply the read
@@ -194,6 +195,12 @@ func (c *Completed) NoReply() bool {
 // IsUnsub checks if it is one of the UNSUBSCRIBE, PUNSUBSCRIBE, or SUNSUBSCRIBE commands.
 func (c *Completed) IsUnsub() bool {
 	return c.cf&unsubTag == unsubTag
+}
+
+// PingAfter checks if a hidden PING is written after the command, so the reader can tell whether
+// the command got a reply of its own: an UNSUBSCRIBE, or a command the server may leave unanswered.
+func (c *Completed) PingAfter() bool {
+	return c.cf&pingAfterTag == pingAfterTag
 }
 
 // IsReadOnly checks if it is readonly command and can be retried when network error.
@@ -408,6 +415,12 @@ func CacheableCS(c Cacheable) *CommandSlice {
 // NewCompleted creates an arbitrary Completed command.
 func NewCompleted(ss []string) Completed {
 	return Completed{cs: newCommandSlice(ss)}
+}
+
+// NewPingAfterCompleted creates an arbitrary Completed command followed by a hidden PING,
+// for a command the server may leave unanswered.
+func NewPingAfterCompleted(ss []string) Completed {
+	return Completed{cs: newCommandSlice(ss), cf: pingAfterTag}
 }
 
 // NewBlockingCompleted creates an arbitrary blocking Completed command.
