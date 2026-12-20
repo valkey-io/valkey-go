@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"math/rand"
 	"strconv"
 	"strings"
@@ -19,7 +20,11 @@ type ClientOption struct {
 	ClientBuilder func(option valkey.ClientOption) (valkey.Client, error)
 	ClientOption  valkey.ClientOption
 	ClientTTL     time.Duration // TTL for the client marker, refreshed every 1/2 TTL. Defaults to 10s. The marker allows other clients to know if this client is still alive.
-	UseLuaLock    bool
+	// UseLuaLock acquires placeholder locks with a Lua script instead of SET NX GET PX.
+	// Note: on servers without Lua, setkey (and acquireLock when UseLuaLock is true) still
+	// fails with a scripting error; delkey falls back to WATCH/MULTI/DEL/EXEC so placeholders
+	// are not stranded and stale-placeholder cleanup does not loop.
+	UseLuaLock bool
 }
 
 type CacheAsideClient interface {
@@ -33,9 +38,14 @@ func NewClient(option ClientOption) (cc CacheAsideClient, err error) {
 	if option.ClientTTL <= 0 {
 		option.ClientTTL = 10 * time.Second
 	}
+	semSize := option.ClientOption.BlockingPoolSize
+	if semSize <= 0 {
+		semSize = valkey.DefaultPoolSize
+	}
 	ca := &Client{
 		waits:      make(map[string]chan struct{}),
 		flights:    make(map[string]chan struct{}),
+		delSem:     make(chan struct{}, semSize),
 		ttl:        option.ClientTTL,
 		useLuaLock: option.UseLuaLock,
 	}
@@ -59,6 +69,7 @@ type Client struct {
 	ctx        context.Context
 	waits      map[string]chan struct{}
 	flights    map[string]chan struct{}
+	delSem     chan struct{}
 	cancel     context.CancelFunc
 	id         string
 	ttl        time.Duration
@@ -184,7 +195,9 @@ retry:
 		err = c.client.DoCache(ctx, c.client.B().Get().Key(val).Cache(), c.ttl).Error()
 		if valkey.IsValkeyNil(err) {
 			// the client who held the lock has gone, release the lock.
-			delkey.Exec(context.Background(), c.client, []string{key}, []string{val})
+			if err = c.deletePlaceholder(ctx, key, val); err != nil {
+				return "", err
+			}
 			goto retry
 		}
 		val = ""
@@ -241,7 +254,9 @@ func (c *Client) populate(
 	cleanup := true
 	defer func() {
 		if cleanup {
-			delkey.Exec(context.Background(), c.client, []string{key}, []string{id})
+			cctx, ccancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer ccancel()
+			_ = c.deletePlaceholder(cctx, key, id)
 		}
 	}()
 
@@ -255,6 +270,9 @@ func (c *Client) populate(
 		return val, nil
 	}
 	if !valkey.IsValkeyNil(err) {
+		if c.useLuaLock && isLuaUnavailable(err) {
+			cleanup = false // acquireLock failed before creating any placeholder.
+		}
 		return val, err
 	}
 
@@ -300,6 +318,135 @@ var ttlKey = ctxKey{}
 func OverrideCacheTTL(ctx context.Context, ttl time.Duration) {
 	if p, ok := ctx.Value(ttlKey).(*time.Duration); ok {
 		*p = ttl
+	}
+}
+
+func isLuaUnavailable(err error) bool {
+	re, ok := valkey.IsValkeyErr(err)
+	if !ok {
+		return false
+	}
+	if re.IsNoScript() {
+		return true
+	}
+	msg := re.Error()
+	return strings.Contains(msg, "Could not find scripting engine") ||
+		strings.HasPrefix(msg, "unknown command")
+}
+
+func (c *Client) deletePlaceholder(ctx context.Context, key, expected string) error {
+	err := delkey.Exec(ctx, c.client, []string{key}, []string{expected}).Error()
+	if err == nil || !isLuaUnavailable(err) {
+		return err
+	}
+	return c.delIfMatch(ctx, key, expected)
+}
+
+func (c *Client) delIfMatch(ctx context.Context, key, expected string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Bound concurrent fallback goroutines to the pool size since Dedicated takes no context.
+	if c.delSem != nil {
+		select {
+		case c.delSem <- struct{}{}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	done := make(chan error, 1)
+	go func() {
+		if c.delSem != nil {
+			defer func() { <-c.delSem }()
+		}
+		done <- c.client.Dedicated(func(dc valkey.DedicatedClient) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			closed := false
+			unwatch := func() {
+				if closed {
+					return
+				}
+				uctx, ucancel := context.WithTimeout(context.Background(), time.Second)
+				defer ucancel()
+				if err := dc.Do(uctx, dc.B().Unwatch().Build()).Error(); err != nil {
+					dc.Close()
+					closed = true
+				}
+			}
+			discard := func() {
+				dctx, dcancel := context.WithTimeout(context.Background(), time.Second)
+				defer dcancel()
+				if err := dc.Do(dctx, dc.B().Discard().Build()).Error(); err != nil {
+					if re, ok := valkey.IsValkeyErr(err); !ok || re.Error() != "DISCARD without MULTI" {
+						dc.Close()
+						closed = true
+					}
+				}
+			}
+			if err := dc.Do(ctx, dc.B().Watch().Key(key).Build()).Error(); err != nil {
+				if _, isVErr := valkey.IsValkeyErr(err); !isVErr && !errors.Is(err, valkey.ErrNoSlot) && !errors.Is(err, valkey.ErrClosing) {
+					unwatch()
+				}
+				return err
+			}
+			val, err := dc.Do(ctx, dc.B().Get().Key(key).Build()).ToString()
+			if err != nil {
+				unwatch()
+				if valkey.IsValkeyNil(err) {
+					return nil
+				}
+				return err
+			}
+			if val != expected {
+				unwatch()
+				return nil
+			}
+			// Send MULTI before DEL+EXEC so a failed MULTI never executes DEL outside a transaction.
+			if err := dc.Do(ctx, dc.B().Multi().Build()).Error(); err != nil {
+				if _, isVErr := valkey.IsValkeyErr(err); !isVErr {
+					discard()
+				}
+				unwatch()
+				return err
+			}
+			resps := dc.DoMulti(ctx,
+				dc.B().Del().Key(key).Build(),
+				dc.B().Exec().Build(),
+			)
+			var firstErr error
+			needDiscard := false
+			for _, r := range resps {
+				if r.NonValkeyError() != nil {
+					needDiscard = true
+				}
+				if err := r.Error(); err != nil {
+					if !valkey.IsValkeyNil(err) && firstErr == nil {
+						firstErr = err
+					}
+					continue
+				}
+				// Valkey reports queued-command denials (e.g., ACL changes) as elements of the EXEC array.
+				if arr, err := r.ToArray(); err == nil {
+					for _, elem := range arr {
+						if err := elem.Error(); err != nil && !valkey.IsValkeyNil(err) && firstErr == nil {
+							firstErr = err
+						}
+					}
+				}
+			}
+			if needDiscard {
+				discard()
+			}
+			return firstErr
+		})
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
