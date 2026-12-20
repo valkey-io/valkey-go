@@ -2973,3 +2973,24 @@ func TestAsXReadStreams(t *testing.T) {
 		}
 	})
 }
+
+func TestValkeyErrorRedirectDoesNotPanicOnMalformedMessage(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		msg  string
+		call func(*ValkeyError) (string, bool)
+	}{
+		{"moved", "MOVED 3999", (*ValkeyError).IsMoved},
+		{"ask", "ASK 3999", (*ValkeyError).IsAsk},
+		{"redirect", "REDIRECT", (*ValkeyError).IsRedirect},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var message ValkeyMessage
+			message.setString(tt.msg)
+			e := (*ValkeyError)(&message)
+			if addr, ok := tt.call(e); ok || addr != "" {
+				t.Fatalf("malformed %q returned addr=%q ok=%v", tt.msg, addr, ok)
+			}
+		})
+	}
+}
