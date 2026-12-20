@@ -159,69 +159,27 @@ func (l *rateLimiter) AllowAtMost(ctx context.Context, identifier string, n int6
 }
 
 func (l *rateLimiter) Reset(ctx context.Context, identifier string, options ...RateLimitOption) error {
-	bufs := rateBuffersPool.Get(0, 128)
-	defer rateBuffersPool.Put(bufs)
-
 	_, _, _, alg := l.resolveOptions(options)
 	if alg == AlgorithmGCRA {
-		offset := len(bufs.keyBuf)
-		bufs.keyBuf = append(bufs.keyBuf, l.keyPrefix...)
-		bufs.keyBuf = append(bufs.keyBuf, gcraKeyDelimOpen...)
-		bufs.keyBuf = append(bufs.keyBuf, identifier...)
-		bufs.keyBuf = append(bufs.keyBuf, keyDelimClose...)
-		key := valkey.BinaryString(bufs.keyBuf[offset:])
-
+		key := l.keyPrefix + gcraKeyDelimOpen + identifier + keyDelimClose
 		return l.client.Do(ctx, l.client.B().Del().Key(key).Build()).Error()
 	}
 
-	offset := len(bufs.keyBuf)
-	bufs.keyBuf = append(bufs.keyBuf, l.keyPrefix...)
-	bufs.keyBuf = append(bufs.keyBuf, keyDelimOpen...)
-	bufs.keyBuf = append(bufs.keyBuf, identifier...)
-	bufs.keyBuf = append(bufs.keyBuf, keyDelimClose...)
-	key := valkey.BinaryString(bufs.keyBuf[offset:])
-
-	offset = len(bufs.keyBuf)
-	bufs.keyBuf = append(bufs.keyBuf, key...)
-	bufs.keyBuf = append(bufs.keyBuf, ":ex"...)
-	expiresAtKey := valkey.BinaryString(bufs.keyBuf[offset:])
+	key := l.keyPrefix + keyDelimOpen + identifier + keyDelimClose
+	expiresAtKey := key + ":ex"
 
 	return l.client.Do(ctx, l.client.B().Del().Key(key, expiresAtKey).Build()).Error()
 }
 
 func (l *rateLimiter) allowAtMostFixedWindow(ctx context.Context, identifier string, n int64, limit int64, window time.Duration) (Result, error) {
-	bufs := rateBuffersPool.Get(0, 128)
-	defer rateBuffersPool.Put(bufs)
-
 	now := time.Now().UTC()
 
-	offset := len(bufs.keyBuf)
-	bufs.keyBuf = append(bufs.keyBuf, l.keyPrefix...)
-	bufs.keyBuf = append(bufs.keyBuf, keyDelimOpen...)
-	bufs.keyBuf = append(bufs.keyBuf, identifier...)
-	bufs.keyBuf = append(bufs.keyBuf, keyDelimClose...)
-	key := valkey.BinaryString(bufs.keyBuf[offset:])
-
-	offset = len(bufs.keyBuf)
-	bufs.keyBuf = append(bufs.keyBuf, key...)
-	bufs.keyBuf = append(bufs.keyBuf, ":ex"...)
-	expiresAtKey := valkey.BinaryString(bufs.keyBuf[offset:])
-
-	offset = len(bufs.keyBuf)
-	bufs.keyBuf = strconv.AppendInt(bufs.keyBuf, n, 10)
-	arg1 := valkey.BinaryString(bufs.keyBuf[offset:])
-
-	offset = len(bufs.keyBuf)
-	bufs.keyBuf = strconv.AppendInt(bufs.keyBuf, now.Add(window).UnixMilli(), 10)
-	arg2 := valkey.BinaryString(bufs.keyBuf[offset:])
-
-	offset = len(bufs.keyBuf)
-	bufs.keyBuf = strconv.AppendInt(bufs.keyBuf, now.UnixMilli(), 10)
-	arg3 := valkey.BinaryString(bufs.keyBuf[offset:])
-
-	offset = len(bufs.keyBuf)
-	bufs.keyBuf = strconv.AppendInt(bufs.keyBuf, limit, 10)
-	arg4 := valkey.BinaryString(bufs.keyBuf[offset:])
+	key := l.keyPrefix + keyDelimOpen + identifier + keyDelimClose
+	expiresAtKey := key + ":ex"
+	arg1 := strconv.FormatInt(n, 10)
+	arg2 := strconv.FormatInt(now.Add(window).UnixMilli(), 10)
+	arg3 := strconv.FormatInt(now.UnixMilli(), 10)
+	arg4 := strconv.FormatInt(limit, 10)
 
 	resp := rateLimitAllowAtMostScript.Exec(ctx, l.client, []string{key, expiresAtKey}, []string{arg1, arg2, arg3, arg4})
 	if err := resp.Error(); err != nil {
@@ -281,34 +239,13 @@ func (l *rateLimiter) allowAtMostFixedWindow(ctx context.Context, identifier str
 }
 
 func (l *rateLimiter) allowNFixedWindow(ctx context.Context, identifier string, n int64, limit int64, window time.Duration) (Result, error) {
-	bufs := rateBuffersPool.Get(0, 128)
-	defer rateBuffersPool.Put(bufs)
-
 	now := time.Now().UTC()
 
-	offset := len(bufs.keyBuf)
-	bufs.keyBuf = append(bufs.keyBuf, l.keyPrefix...)
-	bufs.keyBuf = append(bufs.keyBuf, keyDelimOpen...)
-	bufs.keyBuf = append(bufs.keyBuf, identifier...)
-	bufs.keyBuf = append(bufs.keyBuf, keyDelimClose...)
-	key := valkey.BinaryString(bufs.keyBuf[offset:])
-
-	offset = len(bufs.keyBuf)
-	bufs.keyBuf = append(bufs.keyBuf, key...)
-	bufs.keyBuf = append(bufs.keyBuf, ":ex"...)
-	expiresAtKey := valkey.BinaryString(bufs.keyBuf[offset:])
-
-	offset = len(bufs.keyBuf)
-	bufs.keyBuf = strconv.AppendInt(bufs.keyBuf, n, 10)
-	arg1 := valkey.BinaryString(bufs.keyBuf[offset:])
-
-	offset = len(bufs.keyBuf)
-	bufs.keyBuf = strconv.AppendInt(bufs.keyBuf, now.Add(window).UnixMilli(), 10)
-	arg2 := valkey.BinaryString(bufs.keyBuf[offset:])
-
-	offset = len(bufs.keyBuf)
-	bufs.keyBuf = strconv.AppendInt(bufs.keyBuf, now.UnixMilli(), 10)
-	arg3 := valkey.BinaryString(bufs.keyBuf[offset:])
+	key := l.keyPrefix + keyDelimOpen + identifier + keyDelimClose
+	expiresAtKey := key + ":ex"
+	arg1 := strconv.FormatInt(n, 10)
+	arg2 := strconv.FormatInt(now.Add(window).UnixMilli(), 10)
+	arg3 := strconv.FormatInt(now.UnixMilli(), 10)
 
 	resp := rateLimitScript.Exec(ctx, l.client, []string{key, expiresAtKey}, []string{arg1, arg2, arg3})
 	if err := resp.Error(); err != nil {
@@ -365,31 +302,11 @@ func (l *rateLimiter) allowNFixedWindow(ctx context.Context, identifier string, 
 }
 
 func (l *rateLimiter) allowNGCRA(ctx context.Context, identifier string, n int64, limit int64, window time.Duration, burst int64) (Result, error) {
-	bufs := rateBuffersPool.Get(0, 128)
-	defer rateBuffersPool.Put(bufs)
-
-	offset := len(bufs.keyBuf)
-	bufs.keyBuf = append(bufs.keyBuf, l.keyPrefix...)
-	bufs.keyBuf = append(bufs.keyBuf, gcraKeyDelimOpen...)
-	bufs.keyBuf = append(bufs.keyBuf, identifier...)
-	bufs.keyBuf = append(bufs.keyBuf, keyDelimClose...)
-	key := valkey.BinaryString(bufs.keyBuf[offset:])
-
-	offset = len(bufs.keyBuf)
-	bufs.keyBuf = strconv.AppendInt(bufs.keyBuf, burst, 10)
-	argBurst := valkey.BinaryString(bufs.keyBuf[offset:])
-
-	offset = len(bufs.keyBuf)
-	bufs.keyBuf = strconv.AppendInt(bufs.keyBuf, limit, 10)
-	argRate := valkey.BinaryString(bufs.keyBuf[offset:])
-
-	offset = len(bufs.keyBuf)
-	bufs.keyBuf = strconv.AppendFloat(bufs.keyBuf, window.Seconds(), 'f', -1, 64)
-	argPeriod := valkey.BinaryString(bufs.keyBuf[offset:])
-
-	offset = len(bufs.keyBuf)
-	bufs.keyBuf = strconv.AppendInt(bufs.keyBuf, n, 10)
-	argCost := valkey.BinaryString(bufs.keyBuf[offset:])
+	key := l.keyPrefix + gcraKeyDelimOpen + identifier + keyDelimClose
+	argBurst := strconv.FormatInt(burst, 10)
+	argRate := strconv.FormatInt(limit, 10)
+	argPeriod := strconv.FormatFloat(window.Seconds(), 'f', -1, 64)
+	argCost := strconv.FormatInt(n, 10)
 
 	resp := gcraAllowNScript.Exec(ctx, l.client, []string{key}, []string{argBurst, argRate, argPeriod, argCost})
 	gcraRes, err := ParseGCRAResponse(resp)
@@ -418,31 +335,11 @@ func (l *rateLimiter) allowNGCRA(ctx context.Context, identifier string, n int64
 }
 
 func (l *rateLimiter) allowAtMostGCRA(ctx context.Context, identifier string, n int64, limit int64, window time.Duration, burst int64) (Result, error) {
-	bufs := rateBuffersPool.Get(0, 128)
-	defer rateBuffersPool.Put(bufs)
-
-	offset := len(bufs.keyBuf)
-	bufs.keyBuf = append(bufs.keyBuf, l.keyPrefix...)
-	bufs.keyBuf = append(bufs.keyBuf, gcraKeyDelimOpen...)
-	bufs.keyBuf = append(bufs.keyBuf, identifier...)
-	bufs.keyBuf = append(bufs.keyBuf, keyDelimClose...)
-	key := valkey.BinaryString(bufs.keyBuf[offset:])
-
-	offset = len(bufs.keyBuf)
-	bufs.keyBuf = strconv.AppendInt(bufs.keyBuf, burst, 10)
-	argBurst := valkey.BinaryString(bufs.keyBuf[offset:])
-
-	offset = len(bufs.keyBuf)
-	bufs.keyBuf = strconv.AppendInt(bufs.keyBuf, limit, 10)
-	argRate := valkey.BinaryString(bufs.keyBuf[offset:])
-
-	offset = len(bufs.keyBuf)
-	bufs.keyBuf = strconv.AppendFloat(bufs.keyBuf, window.Seconds(), 'f', -1, 64)
-	argPeriod := valkey.BinaryString(bufs.keyBuf[offset:])
-
-	offset = len(bufs.keyBuf)
-	bufs.keyBuf = strconv.AppendInt(bufs.keyBuf, n, 10)
-	argCost := valkey.BinaryString(bufs.keyBuf[offset:])
+	key := l.keyPrefix + gcraKeyDelimOpen + identifier + keyDelimClose
+	argBurst := strconv.FormatInt(burst, 10)
+	argRate := strconv.FormatInt(limit, 10)
+	argPeriod := strconv.FormatFloat(window.Seconds(), 'f', -1, 64)
+	argCost := strconv.FormatInt(n, 10)
 
 	resp := gcraAllowAtMostScript.Exec(ctx, l.client, []string{key}, []string{argBurst, argRate, argPeriod, argCost})
 	gcraRes, err := ParseGCRAResponse(resp)
@@ -740,4 +637,3 @@ return {
   tostring(reset_after),
 }
 `)
-
