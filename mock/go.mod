@@ -5,7 +5,7 @@ go 1.26.0
 replace github.com/valkey-io/valkey-go => ../
 
 require (
-	github.com/valkey-io/valkey-go v1.0.80
+	github.com/valkey-io/valkey-go v1.0.81
 	go.uber.org/mock v0.6.0
 )
 
