@@ -1250,6 +1250,8 @@ var readOnlyCMDs = map[string]bool{
 	"bitcount":            false,
 	"bitfieldro":          false,
 	"bitpos":              false,
+	"commandlogget":       false,
+	"commandloglen":       false,
 	"dbsize":              false,
 	"dump":                false,
 	"exists":              false,

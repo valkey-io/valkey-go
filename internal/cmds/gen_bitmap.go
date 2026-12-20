@@ -75,6 +75,16 @@ func (c BitcountIndexStart) End(end int64) BitcountIndexEnd {
 	return (BitcountIndexEnd)(c)
 }
 
+func (c BitcountIndexStart) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+func (c BitcountIndexStart) Cache() Cacheable {
+	c.cs.Build()
+	return Cacheable{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
 type BitcountKey Incomplete
 
 func (c BitcountKey) Start(start int64) BitcountIndexStart {
