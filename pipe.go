@@ -1810,13 +1810,19 @@ func (p *pipe) DoMultiCache(ctx context.Context, multi ...CacheableTTL) *valkeyr
 				missing = append(missing, p.optInCmd(), cmds.MultiCmd, cmds.NewCompleted([]string{"PTTL", ck}), Completed(ct.Cmd), cmds.ExecCmd)
 			}
 		}
-	} else if cache, ok := p.cache.(BatchedCacheStore); ok {
+	} else {
 		fb := flightsp.Get(len(multi), len(multi))
 		for i, ct := range multi {
 			fb.reqs[i].Key, fb.reqs[i].Cmd = cmds.CacheKey(ct.Cmd)
 			fb.reqs[i].TTL = ct.TTL
 		}
-		cache.Flights(now, fb.reqs, fb.resps)
+		if cache, ok := p.cache.(BatchedCacheStore); ok {
+			cache.Flights(now, fb.reqs, fb.resps)
+		} else {
+			for i, r := range fb.reqs {
+				fb.resps[i].Value, fb.resps[i].Entry = p.cache.Flight(r.Key, r.Cmd, r.TTL, now)
+			}
+		}
 		for i, ct := range multi {
 			ck, v, entry := fb.reqs[i].Key, fb.resps[i].Value, fb.resps[i].Entry
 			if v.typ != 0 { // cache hit for one key
@@ -1835,25 +1841,6 @@ func (p *pipe) DoMultiCache(ctx context.Context, multi ...CacheableTTL) *valkeyr
 			}
 		}
 		flightsp.Put(fb)
-	} else {
-		for i, ct := range multi {
-			ck, cc := cmds.CacheKey(ct.Cmd)
-			v, entry := p.cache.Flight(ck, cc, ct.TTL, now)
-			if v.typ != 0 { // cache hit for one key
-				results.s[i] = NewResult(v, nil)
-				continue
-			}
-			if entry != nil {
-				entries.e[i] = entry // store entries for later entry.Wait() to avoid MGET deadlock each others.
-				continue
-			}
-			if skipMultiExec {
-				missing = append(missing, p.optInCmd(), Completed(ct.Cmd))
-			} else {
-				cmds.ClearStaticTTL(&ct.Cmd)
-				missing = append(missing, p.optInCmd(), cmds.MultiCmd, cmds.NewCompleted([]string{"PTTL", ck}), Completed(ct.Cmd), cmds.ExecCmd)
-			}
-		}
 	}
 
 	var resp *valkeyresults

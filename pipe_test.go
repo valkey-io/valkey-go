@@ -3183,6 +3183,13 @@ func TestClientSideCachingDoMultiCache(t *testing.T) {
 			},
 		})
 	})
+	t.Run("Unbatched", func(t *testing.T) {
+		testfn(t, ClientOption{
+			NewCacheStoreFn: func(option CacheStoreOption) CacheStore {
+				return unbatchedStore{NewSimpleCacheAdapter(&simple{store: map[string]ValkeyMessage{}})}
+			},
+		})
+	})
 }
 
 func TestClientSideCachingExecAbortDoMultiCache(t *testing.T) {
@@ -7563,15 +7570,15 @@ func TestClientSideCachingStaticClientTTLDoCacheCancelOnTransportError(t *testin
 
 // TestClientSideCachingStaticClientTTLDoMultiCache_CustomCacheStore exercises
 // the non-batched branch of DoMultiCache. When NewCacheStoreFn returns a custom
-// CacheStore that isn't a BatchedCacheStore (e.g. via NewSimpleCacheAdapter), the
-// missing-list build loop takes a separate per-key Flight() path instead of
-// the batch Flights() optimization; the skipMultiExec arm of that path
-// needs its own coverage.
+// CacheStore that isn't a BatchedCacheStore (here the simple-cache adapter with
+// its Flights hidden), the missing-list build loop takes a separate per-key
+// Flight() path instead of the batch Flights() optimization; the skipMultiExec
+// arm of that path needs its own coverage.
 func TestClientSideCachingStaticClientTTLDoMultiCache_CustomCacheStore(t *testing.T) {
 	defer ShouldNotLeak(SetupLeakDetection())
 	p, mock, cancel, _ := setup(t, ClientOption{
 		NewCacheStoreFn: func(option CacheStoreOption) CacheStore {
-			return NewSimpleCacheAdapter(&simple{store: map[string]ValkeyMessage{}})
+			return unbatchedStore{NewSimpleCacheAdapter(&simple{store: map[string]ValkeyMessage{}})}
 		},
 	})
 	defer cancel()
@@ -7600,14 +7607,6 @@ func TestClientSideCachingStaticClientTTLDoMultiCache_CustomCacheStore(t *testin
 			t.Fatalf("at %d: expected %q got %q", i, want, v.string())
 		}
 	}
-}
-
-// neverEntry is a CacheEntry whose response never arrives: Wait returns only when ctx is done.
-type neverEntry struct{}
-
-func (neverEntry) Wait(ctx context.Context) (ValkeyMessage, error) {
-	<-ctx.Done()
-	return ValkeyMessage{}, ctx.Err()
 }
 
 // expectDoMultiCache makes mock expect DoMultiCache to send GET of keys, each on the static-TTL stride-2

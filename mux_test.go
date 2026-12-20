@@ -1468,11 +1468,13 @@ func (s batchedLRU) Flights(now time.Time, reqs []FlightRequest, resps []FlightR
 }
 
 // BenchmarkClientSideCachingDoMultiCacheHit measures all-hit DoMultiCache batches of 1 to 128 GETs, where the
-// client side cache lookup is all that a call does, with three stores:
+// client side cache lookup is all that a call does, with five stores:
 //
-//	LRU:       the built-in store: one Flights call under one lock.
-//	Batched:   a custom BatchedCacheStore that finds the hits of a batch under one lock (batchedLRU).
-//	Unbatched: the built-in store behind a CacheStore without Flights: one Flight call, and one lock, per command.
+//	LRU:              the built-in store: one Flights call under one lock.
+//	Batched:          a custom BatchedCacheStore that finds the hits of a batch under one lock (batchedLRU).
+//	Unbatched:        the built-in store behind a CacheStore without Flights: one Flight call, and one lock, per command.
+//	Adapter:          NewSimpleCacheAdapter, whose Flights finds the hits of a batch under one read lock.
+//	AdapterUnbatched: the same adapter behind a CacheStore without Flights: one Flight call, and one read lock, per command.
 //
 // The keys are never set, so every GET is answered with nil, which is cached like any other response.
 func BenchmarkClientSideCachingDoMultiCacheHit(b *testing.B) {
@@ -1495,6 +1497,12 @@ func BenchmarkClientSideCachingDoMultiCacheHit(b *testing.B) {
 		{name: "LRU"},
 		{name: "Batched", fn: func(opt CacheStoreOption) CacheStore { return batchedLRU{newLRU(opt).(*lru)} }},
 		{name: "Unbatched", fn: func(opt CacheStoreOption) CacheStore { return unbatchedStore{newLRU(opt)} }},
+		{name: "Adapter", fn: func(opt CacheStoreOption) CacheStore {
+			return NewSimpleCacheAdapter(&simple{store: map[string]ValkeyMessage{}})
+		}},
+		{name: "AdapterUnbatched", fn: func(opt CacheStoreOption) CacheStore {
+			return unbatchedStore{NewSimpleCacheAdapter(&simple{store: map[string]ValkeyMessage{}})}
+		}},
 	}
 	for _, store := range stores {
 		for _, size := range []int{1, 2, 8, 32, 128} {

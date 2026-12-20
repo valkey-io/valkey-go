@@ -93,7 +93,8 @@ type SimpleCache interface {
 	Flush()
 }
 
-// NewSimpleCacheAdapter converts a SimpleCache into CacheStore
+// NewSimpleCacheAdapter converts a SimpleCache into CacheStore.
+// The returned store is also a BatchedCacheStore: DoMultiCache looks up a whole batch with one Flights call.
 func NewSimpleCacheAdapter(store SimpleCache) CacheStore {
 	return &adapter{store: store, flights: make(map[string]map[string]CacheEntry)}
 }
@@ -126,6 +127,46 @@ func (a *adapter) Flight(key, cmd string, ttl time.Duration, now time.Time) (Val
 	}
 	a.mu.Unlock()
 	return ValkeyMessage{}, flight
+}
+
+var _ BatchedCacheStore = (*adapter)(nil)
+
+// Flights is Flight for a batch. It finds the hits and the pending entries of the whole batch under one read lock,
+// then registers the misses, in order, under one write lock, so a command repeated in the batch finds the pending
+// entry that its first occurrence left. It re-checks the pending entries under the write lock, as Flight does.
+func (a *adapter) Flights(now time.Time, reqs []FlightRequest, resps []FlightResponse) {
+	missed := false
+	a.mu.RLock()
+	for i, r := range reqs {
+		if v := a.store.Get(r.Key + r.Cmd); v.typ != 0 && v.relativePTTL(now) > 0 {
+			resps[i].Value = v
+		} else if flight := a.flights[r.Key][r.Cmd]; flight != nil {
+			resps[i].Entry = flight
+		} else {
+			missed = true
+		}
+	}
+	a.mu.RUnlock()
+	if !missed {
+		return
+	}
+	a.mu.Lock()
+	for i, r := range reqs {
+		if resps[i].Value.typ != 0 || resps[i].Entry != nil {
+			continue
+		}
+		entries := a.flights[r.Key]
+		if entries == nil && a.flights != nil {
+			entries = make(map[string]CacheEntry, 1)
+			a.flights[r.Key] = entries
+		}
+		if flight := entries[r.Cmd]; flight != nil {
+			resps[i].Entry = flight
+		} else if entries != nil {
+			entries[r.Cmd] = &adapterEntry{ch: make(chan struct{}), xat: now.Add(r.TTL).UnixMilli()}
+		}
+	}
+	a.mu.Unlock()
 }
 
 func (a *adapter) Update(key, cmd string, val ValkeyMessage) (sxat int64) {
