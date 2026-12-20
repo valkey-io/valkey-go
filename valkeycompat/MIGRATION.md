@@ -473,7 +473,7 @@ for _, cmd := range getCmds {
 Migration notes for pipelines:
 
 - **Cluster mode cross-slot limits (panics):** A plain `Pipeline` containing only single-slot keyed commands fans out across hash slots safely. Each individual command in the batch must still use keys from only one slot—for example, queuing a multi-key `pipe.Del(ctx, "{a}:1", "{b}:2")` or `pipe.MGet(...)` across slots panics immediately before `Exec` with `"multi key command with different key slots are not allowed"`. Split cross-slot `Del` or `Exists` into per-key commands only when independent, non-atomic execution is acceptable (for cross-slot `MGet`, see the next bullet). Mixing any keyless command (`Ping`, `Publish`, `Echo`, …) with keys from two or more slots panics in `Exec` with `"Mixing no-slot and cross slot commands in DoMulti is prohibited"`. Likewise, outside `Watch`, a `TxPipeline` / `TxPipelined` batch spanning multiple slots panics with the same message because `Exec` adds keyless `MULTI`/`EXEC` (whereas `go-redis` returns `ErrCrossSlot`). Inside `Watch`, any command or `TxPipelined` batch touching a slot different from the watched keys panics with `"cross slot command in Dedicated is prohibited"` instead. Keep all keys in a Cluster `Watch` or `TxPipeline` in the same hash slot (using `{hash_tag}` keys).
-- **Cross-slot `MGet` vs. per-key `GET` (`WRONGTYPE`):** Prefer `valkey.MGet(rdb.Client(), ctx, keys)` when you need native `MGET` semantics—Valkey returns `nil` for both missing keys and keys holding non-string values. Replacing `MGet` with per-key `pipe.Get(...)` is not behavior-equivalent on non-string keys: `GET` returns `WRONGTYPE` (all queued pipeline commands still execute, and `Exec` / `Pipelined` returns the first command error; inspect each typed `*Cmd` handle individually). Similarly, `valkey.MGetCache` issues per-key cacheable `GET` commands when client-side caching is enabled (exposing `WRONGTYPE` per key in the corresponding `ValkeyMessage`), and delegates to `valkey.MGet` (`nil` on non-string keys) when `DisableCache: true`.
+- **Cross-slot `MGet` vs. per-key `GET` (`WRONGTYPE`):** Prefer `valkey.MGet(rdb.Client(), ctx, keys)` when you need native `MGET` semantics—Valkey returns `nil` for both missing keys and keys holding non-string values. Replacing `MGet` with per-key `pipe.Get(...)` is not behavior-equivalent on non-string keys: `GET` returns `WRONGTYPE` (all queued pipeline commands still execute, and `Exec` / `Pipelined` returns the first command error; inspect each typed `*Cmd` handle individually). Similarly, `valkey.MGetCache` issues per-key cacheable `GET` commands when client-side caching is enabled (exposing `WRONGTYPE` per key in the corresponding `ValkeyMessage`), and delegates to `valkey.MGet` (`nil` on non-string keys) only on unwrapped core clients with `DisableCache: true`—wrapped clients (such as `valkeyotel`, `valkeyhook`, or `valkeygcp` wrappers like `WithReadYourWrites`) still issue per-key `GET`s, so call `valkey.MGet` directly whenever you need `nil`-on-non-string semantics.
 - **Capture typed command handles** (`getCmd := pipe.Get(...)`) rather than iterating the returned `[]valkeycompat.Cmder` slice with type assertions, because `valkeycompat.Cmder` only exposes `Err() error` and `SetErr(error)`.
 - **Partial errors:** Just like `go-redis`, `Exec` returns the error of the first failed command (including `valkeycompat.Nil` if any `GET` missed), while all other commands in the batch still populate their individual `*Cmd` results.
 - **`Len()`, `Discard()`, and `Do()`** are all supported on `valkeycompat.Pipeliner`.
@@ -913,6 +913,8 @@ For workloads running on **Google Cloud Memorystore for Valkey**, use [`valkeygc
 ```go
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"log"
 	"time"
 
@@ -922,10 +924,22 @@ import (
 	"github.com/valkey-io/valkey-go/valkeyotel"
 )
 
-func connectMemorystore(ctx context.Context) {
+func connectMemorystore(ctx context.Context, caPEM []byte) {
+	// Required when in-transit encryption is enabled so AUTH tokens are not sent in cleartext.
+	// Leave ServerName empty (node certs use IP SANs); omit TLSConfig only for non-TLS instances.
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(caPEM) {
+		log.Fatal("failed to parse Memorystore CA PEM")
+	}
+	tlsCfg := &tls.Config{
+		RootCAs:    roots,
+		MinVersion: tls.VersionTLS12,
+	}
+
 	// 1. Cluster Mode Enabled with IAM Auth, Zone-Aware Reads, and Read-Your-Writes:
 	client, err := valkeygcp.NewClient(ctx, valkey.ClientOption{
 		InitAddress: []string{"10.0.0.15:6379"}, // Discovery endpoint
+		TLSConfig:   tlsCfg,
 	},
 		valkeygcp.WithDefaultIAM(),
 		valkeygcp.WithZoneAwareReads(),
@@ -946,6 +960,7 @@ func connectMemorystore(ctx context.Context) {
 	// 2. Token Auth from Secret Manager (auto-reloads on rotation):
 	tokenClient, err := valkeygcp.NewClient(ctx, valkey.ClientOption{
 		InitAddress: []string{"10.0.0.15:6379"},
+		TLSConfig:   tlsCfg,
 	}, valkeygcp.WithTokenAuth(valkeygcp.TokenAuthOptions{
 		SecretVersion: "projects/my-project/secrets/valkey-token/versions/latest",
 		OnCredentialError: func(err error) {
@@ -960,6 +975,7 @@ func connectMemorystore(ctx context.Context) {
 	// 3. Combine Memorystore IAM Auth with valkeyotel:
 	opt, err := valkeygcp.ResolveClientOption(ctx, valkey.ClientOption{
 		InitAddress: []string{"10.0.0.15:6379"},
+		TLSConfig:   tlsCfg,
 	}, valkeygcp.WithDefaultIAM())
 	if err != nil {
 		log.Fatal(err)
@@ -978,7 +994,7 @@ Memorystore-specific migration notes (see the [`valkeygcp` README](https://githu
 
 - **Blocked commands:** Memorystore blocks `CONFIG GET/SET/REWRITE/RESETSTAT`, `SAVE`, `BGSAVE`, `BGREWRITEAOF`, `LASTSAVE`, `SHUTDOWN`, and `CLIENT NO-EVICT`, replying with `NOPERM`. Check `valkey.IsValkeyNoPerm(err)` (`v1.0.81+`), and leave `ClientOption.ClientNoEvict` unset.
 - **Cluster Mode Disabled with Reader Endpoint:** Put the primary endpoint in `InitAddress` and the reader endpoint in `Standalone.ReplicaAddress`; `valkeygcp` automatically routes non-blocking read-only commands to the reader endpoint.
-- **In-Transit Encryption:** Load all server CA certificates from `gcloud memorystore instances get-certificate-authority` (or shared/CAS equivalent) into `TLSConfig.RootCAs` and leave `ServerName` empty.
+- **In-Transit Encryption:** Load all server CA certificates from `gcloud memorystore instances get-certificate-authority` (or shared/CAS equivalent) into `TLSConfig.RootCAs`, set `MinVersion: tls.VersionTLS12`, and leave `ServerName` empty (omit `TLSConfig` only when in-transit encryption is disabled).
 
 ---
 
@@ -1008,7 +1024,7 @@ Use one of three safe patterns in Cluster mode:
 
 1. **Co-locate related keys with hash tags:** `{user:42}:profile` and `{user:42}:settings` hash to the same slot (required for `Watch`, `TxPipeline`, and multi-key commands).
 2. **Use `rdb.Pipelined(...)` with single-slot keyed commands only (when independent execution is acceptable):** Plain pipelines automatically fan out per-key commands (`pipe.Get`, `pipe.Del`, `pipe.Set`) across cluster shards without panicking, provided each individual command stays within one slot and no keyless command (`Ping`, `Publish`, `Echo`, …) is mixed into a multi-slot batch. (Pipelines do not replace atomic multi-key commands such as `MSet` or optimistic locking with `Watch`.)
-3. **Use native multi-slot helpers:** `valkey.MGet(rdb.Client(), ctx, keys)` groups keys by slot into parallel `MGET` calls (preserving `MGET`'s `nil` behavior on non-string keys); `valkey.MGetCache(rdb.Client(), ctx, ttl, keys)` adds client-side caching via per-key `GET`s when caching is enabled (see [Section 4.1](#41-pipelining) for non-string-key `WRONGTYPE` semantics).
+3. **Use native multi-slot helpers:** `valkey.MGet(rdb.Client(), ctx, keys)` groups keys by slot into parallel `MGET` calls (preserving `MGET`'s `nil` behavior on non-string keys); `valkey.MGetCache(rdb.Client(), ctx, ttl, keys)` adds client-side caching via per-key `GET`s (see [Section 4.1](#41-pipelining) for non-string-key `WRONGTYPE` and wrapped-client semantics).
 
 ### 5.3 Explicit `panic()` Sites in `valkeycompat`
 
@@ -1381,7 +1397,7 @@ fmt.Println("slowlog entries:", len(entries))
 | :--- | :--- | :--- |
 | `NewClient` fails with `NOPERM ... 'client\|tracking'` | Default client-side caching sends `CLIENT TRACKING ON OPTIN` on connect, which the ACL user cannot run. | Grant `+client\|tracking` to the ACL user, or set `ClientOption.DisableCache: true`. |
 | Cluster queries fail with `MOVED <slot> <addr>` | Single `InitAddress` + ACL blocking `cluster\|shards` caused `NewClient` to fall back to standalone mode. | Grant `+cluster\|shards` (and `+cluster\|slots` for older servers) in the ACL policy. |
-| `panic: multi key command with different key slots are not allowed` | A multi-key command (`MGet`, `Del`, `Exists`, `MSet`, `Watch`, …) used keys from different Cluster hash slots (including when queued inside a `Pipeline`). | Co-locate keys with a `{hash_tag}` (or redesign the flow) when single-command atomicity or optimistic locking is required (`Watch`, `MSet`, atomic multi-key ops). For cross-slot `MGet`, prefer `valkey.MGet(...)` to preserve `MGET`'s `nil` behavior on non-string keys (`valkey.MGetCache` uses per-key `GET`s when caching is enabled and exposes `WRONGTYPE` per key on non-string values; with `DisableCache: true` it delegates to `valkey.MGet`). For independent, non-atomic per-key ops (`Get`, `Del`, `Exists`), issue separate single-slot commands in a keyed-only `rdb.Pipelined(...)`—note that per-key `GET` returns `WRONGTYPE` on non-string keys and does not preserve `MGet`, `MSet`, or `Watch` semantics (see [Section 4.1](#41-pipelining)). |
+| `panic: multi key command with different key slots are not allowed` | A multi-key command (`MGet`, `Del`, `Exists`, `MSet`, `Watch`, …) used keys from different Cluster hash slots (including when queued inside a `Pipeline`). | Co-locate keys with a `{hash_tag}` (or redesign the flow) when single-command atomicity or optimistic locking is required (`Watch`, `MSet`, atomic multi-key ops). For cross-slot `MGet`, prefer `valkey.MGet(...)` to preserve `MGET`'s `nil` behavior on non-string keys (`valkey.MGetCache` uses per-key `GET`s when caching is enabled—or on wrapped clients such as `valkeyotel`/`valkeyhook`/`valkeygcp` even with `DisableCache: true`—exposing `WRONGTYPE` per key on non-string values; it delegates to `valkey.MGet` only on unwrapped core clients with `DisableCache: true`). For independent, non-atomic per-key ops (`Get`, `Del`, `Exists`), issue separate single-slot commands in a keyed-only `rdb.Pipelined(...)`—note that per-key `GET` returns `WRONGTYPE` on non-string keys and does not preserve `MGet`, `MSet`, or `Watch` semantics (see [Section 4.1](#41-pipelining)). |
 | `panic: Mixing no-slot and cross slot commands in DoMulti is prohibited` | A Cluster `Pipeline` mixed a keyless command (`Ping`, `Publish`, `Echo`, …) with keys from 2+ slots, or a `TxPipeline` / `TxPipelined` outside `Watch` spanned multiple slots (`MULTI`/`EXEC` are keyless). | Keep keyless commands out of multi-slot pipelines, and keep all `TxPipeline` keys in a single `{hash_tag}` slot. |
 | `panic: cross slot command in Dedicated is prohibited` | A command or `TxPipelined` batch inside a `Watch` callback (or on a `Dedicated` cluster connection) touched a different hash slot than the watched keys. | Co-locate all watched keys and every key accessed inside the `Watch` callback in a single `{hash_tag}` slot (or move unrelated reads/writes outside `Watch`). |
 | Frequent `context deadline exceeded` right after migration | `go-redis` ignored short `ctx` deadlines (`ContextTimeoutEnabled: false`); `valkey-go` enforces them on command execution. | Increase per-call `context.WithTimeout` budgets to reflect actual network and command latency. |
