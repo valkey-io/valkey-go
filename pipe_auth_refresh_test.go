@@ -188,3 +188,66 @@ func TestAuthRefreshInsideMulti(t *testing.T) {
 		t.Fatalf("pipe closed: %v", err)
 	}
 }
+
+// A refresh whose RefreshAfter is already due sends the next AUTH as soon as the previous AUTH's
+// reply is read, which can be before the reply of the previous hidden PING. Inside a MULTI, both
+// replies are QUEUED, so the reader must take the PING's reply before the waiting AUTH's.
+func TestAuthRefreshBackToBackInsideMulti(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	builder := cmds.NewBuilder(cmds.NoSlot)
+	n1, n2 := net.Pipe()
+	mock := &valkeyMock{buf: bufio.NewReader(n2), conn: n2, t: t}
+	inMulti := make(chan struct{})
+	go func() {
+		expectAuthRefreshHandshake(mock)
+		mock.Expect("MULTI").ReplyString("OK")
+		mock.Expect("AUTH", "ua", "pa2").ReplyString("QUEUED")
+		mock.Expect("PING")
+		mock.Expect("AUTH", "ua", "pa3")
+		mock.Expect("PING").ReplyString("QUEUED", "QUEUED", "QUEUED") // the first PING, the second AUTH and PING
+		mock.Expect("SET", "k", "v").ReplyString("QUEUED")
+		mock.Expect("EXEC").Reply(slicemsg('*', []ValkeyMessage{
+			strmsg('+', "OK"), strmsg('+', "PONG"), strmsg('+', "OK"), strmsg('+', "PONG"), strmsg('+', "OK"),
+		}))
+	}()
+	far := time.Now().Add(time.Hour)
+	var calls atomic.Int64
+	p, err := newPipe(context.Background(), func(ctx context.Context) (net.Conn, error) { return n1, nil }, &ClientOption{
+		AlwaysPipelining: true,
+		AuthCredentialsFn: func(AuthCredentialsContext) (AuthCredentials, error) {
+			switch calls.Add(1) {
+			case 1:
+				return AuthCredentials{Username: "ua", Password: "pa", RefreshAfter: time.Now().Add(10 * time.Millisecond)}, nil
+			case 2:
+				<-inMulti
+				return AuthCredentials{Username: "ua", Password: "pa2", RefreshAfter: time.Now()}, nil
+			}
+			return AuthCredentials{Username: "ua", Password: "pa3", RefreshAfter: far}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("pipe setup failed: %v", err)
+	}
+	defer func() {
+		p.Close()
+		mock.Close()
+		n1.Close()
+		n2.Close()
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := p.Do(ctx, builder.Multi().Build()).Error(); err != nil {
+		t.Fatalf("MULTI = %v", err)
+	}
+	close(inMulti)
+	waitAuthRefreshAt(t, ctx, p, far)
+	if v, err := p.Do(ctx, builder.Set().Key("k").Value("v").Build()).ToString(); err != nil || v != "QUEUED" {
+		t.Fatalf("SET = %q, %v", v, err)
+	}
+	if vs, err := p.Do(ctx, builder.Exec().Build()).ToArray(); err != nil || len(vs) != 5 {
+		t.Fatalf("EXEC = %v, %v", vs, err)
+	}
+	if err := p.Error(); err != nil {
+		t.Fatalf("pipe closed: %v", err)
+	}
+}

@@ -766,18 +766,19 @@ func (p *pipe) _backgroundRead() (err error) {
 			}
 			skip = len(multi[ff].Commands()) - 2
 			msg = ValkeyMessage{} // override successful subscribe/unsubscribe response to empty
-		} else if multi[ff].NoReply() && msg.string() == "QUEUED" {
-			panic(multiexecsub)
-		} else if multi[ff].PingAfter() && !isUnsubReply(&msg) {
-			// See https://github.com/redis/rueidis/pull/691
-			skipUnsubReply = true
 		} else if skipUnsubReply {
-			// See https://github.com/redis/rueidis/pull/691
+			// The hidden PING's reply comes before the reply of the command now waiting,
+			// which may itself be followed by a hidden PING. See https://github.com/redis/rueidis/pull/691
 			if !isPingAfterReply(&msg) {
 				return protocolBug(&msg, multi[ff].Commands()[0])
 			}
 			skipUnsubReply = false
 			continue
+		} else if multi[ff].NoReply() && msg.string() == "QUEUED" {
+			panic(multiexecsub)
+		} else if multi[ff].PingAfter() && !isUnsubReply(&msg) {
+			// See https://github.com/redis/rueidis/pull/691
+			skipUnsubReply = true
 		}
 		resp := NewResult(msg, err)
 		if resps != nil {
