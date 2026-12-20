@@ -12626,6 +12626,103 @@ func TestClusterNoSlotRefreshCap(t *testing.T) {
 	}
 }
 
+func TestClusterNoSlotWaitForPrimarySharedWake(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+
+	all := [][2]int64{{0, 16383}}
+	noPrimary := testShard(all,
+		testShardNode{endpoint: "127.0.0.1", role: "master", health: "fail", port: 7001},
+		testShardNode{endpoint: "127.0.0.2", role: "replica", health: "online", port: 7002},
+	)
+	promoted := testShard(all,
+		testShardNode{endpoint: "127.0.0.2", role: "master", health: "online", port: 7002},
+	)
+
+	f := &noPrimaryCluster{}
+	f.set(noPrimary)
+	c := f.client(t, ClientOption{})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	type res struct {
+		err error
+		at  time.Time
+	}
+	firstCh := make(chan res, 1)
+	secondCh := make(chan res, 1)
+
+	go func() {
+		err := c.Do(ctx, c.B().Set().Key("a").Value("1").Build()).Error()
+		firstCh <- res{err: err, at: time.Now()}
+	}()
+
+	time.Sleep(80 * time.Millisecond)
+	f.set(promoted)
+
+	go func() {
+		err := c.Do(ctx, c.B().Set().Key("a").Value("2").Build()).Error()
+		secondCh <- res{err: err, at: time.Now()}
+	}()
+
+	first := <-firstCh
+	second := <-secondCh
+	if first.err != nil {
+		t.Fatalf("first request failed: %v", first.err)
+	}
+	if second.err != nil {
+		t.Fatalf("second request failed: %v", second.err)
+	}
+	diff := second.at.Sub(first.at)
+	if diff < 0 {
+		diff = -diff
+	}
+	if diff > 40*time.Millisecond {
+		t.Fatalf("expected second request to finish within 40ms of first, got %v", diff)
+	}
+}
+
+func TestClusterNoSlotReturnsErrClosingAfterClose(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+
+	var closed atomic.Bool
+	m := &mockConn{
+		DoFn: func(cmd Completed) ValkeyResult {
+			if closed.Load() {
+				return NewResult(ValkeyMessage{}, ErrClosing)
+			}
+			if cmd.Commands()[0] == "CLUSTER" {
+				return singleSlotResp
+			}
+			return ValkeyResult{}
+		},
+		CloseFn: func() {
+			closed.Store(true)
+		},
+	}
+	client, err := newClusterClient(
+		&ClientOption{
+			InitAddress:   []string{":0"},
+			ClusterOption: ClusterOption{PreferInitAddressRefresh: true},
+		},
+		func(dst string, opt *ClientOption) conn { return m },
+		newRetryer(defaultRetryDelayFn),
+	)
+	if err != nil {
+		t.Fatalf("unexpected err %v", err)
+	}
+
+	if err := client.Do(context.Background(), client.B().Get().Key("a").Build()).Error(); err != ErrNoSlot {
+		t.Fatalf("expected ErrNoSlot before Close, got %v", err)
+	}
+
+	client.Close()
+
+	if err := client.Do(context.Background(), client.B().Get().Key("a").Build()).Error(); err != ErrClosing {
+		t.Fatalf("expected ErrClosing after Close, got %v", err)
+	}
+}
+
 type testShardNode struct {
 	endpoint string
 	role     string
