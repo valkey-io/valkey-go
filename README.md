@@ -831,6 +831,30 @@ if err := valkey.DecodeSliceOfJSON(client.Do(ctx, client.B().Mget().Key("user1")
 
 ---
 
+## Valkey Server Compatibility
+
+The table below lists the maintained Valkey release lines, their tested minimum patch releases (the December 9, 2026
+security-patched releases; check [Valkey releases](https://github.com/valkey-io/valkey/releases) for newer patches),
+and current operational caveats:
+
+| Valkey | Tested minimum patch (Dec 2026) | Notes |
+| --- | --- | --- |
+| 9.2 | 9.2.2 | Starting in 9.2.0, `SCRIPT LOAD` carries `DENYOOM` and returns `-OOM` above `maxmemory` (`noeviction`). Non-`NoSha` `Lua.ExecMulti` calls and scripts created with `WithLoadSHA1(true)` call `SCRIPT LOAD` (including read-only scripts). Default `Lua.Exec` uses `EVALSHA`/`EVAL` or `EVALSHA_RO`/`EVAL_RO` without `SCRIPT LOAD`, so read-only scripts still succeed; use `NewLuaScriptNoSha`, `NewLuaScriptReadOnlyNoSha`, or `NewLuaScriptNoShaRetryable` to avoid `SCRIPT LOAD` in `ExecMulti`. |
+| 9.1 | 9.1.5 | Lua is a server module starting in 9.1; if it is not loaded, `Lua` helpers and subpackages that internally execute scripts (`valkeylock`, `valkeyaside`, `valkeylimiter`, `valkeyprob`, `om`) fail with unknown-command errors on `EVAL`/`EVALSHA`/`SCRIPT`. `MSETEX` in 9.1.0–9.1.4 skipped cluster key checks and slot-migration forwarding ([valkey#4951](https://github.com/valkey-io/valkey/pull/4951)). |
+| 9.0 | 9.0.9 | `ClientOption.SelectDB` in cluster mode requires Valkey 9.0+ with `cluster-databases` set above the selected index. Migration snapshot writes could target the wrong DB before 9.0.7, 9.1.3, and 9.2.0 ([valkey#4952](https://github.com/valkey-io/valkey/pull/4952)). |
+| 8.1 | 8.1.13 | Only affects deployments using a module that calls `ValkeyModule_BlockClient` or `ValkeyModule_BlockClientOnAuth` during `AUTH` on subscribed RESP3 connections (regression in 8.1.1–8.1.11, 9.0.0–9.0.7, and 9.1.0–9.1.3; fixed in 8.1.12, 9.0.8, 9.1.4, and 9.2.0, [valkey#4862](https://github.com/valkey-io/valkey/issues/4862)). |
+| 8.0 | 8.0.14 | [valkey#2287](https://github.com/valkey-io/valkey/pull/2287) (missing reply when `AUTH` errors inside a transaction, fixed in 8.1.3 and 9.0.0-rc1) is not backported to 8.0.x (including 8.0.14); see [#231](https://github.com/valkey-io/valkey-go/issues/231) before using `AuthCredentialsFn` returning `AuthCredentials.RefreshAfter` on long-lived dedicated RESP3 subscriptions. |
+| 7.2 | 7.2.17 | Same unbackported [valkey#2287](https://github.com/valkey-io/valkey/pull/2287) / [#231](https://github.com/valkey-io/valkey-go/issues/231) caveat as 8.0 (including 7.2.17). |
+
+### Operational Notes
+
+- **Atomic slot migration (`CLUSTER MIGRATESLOTS`, Valkey 9.0+):** Regular `Do`/`DoMulti`/`DoCache`/`DoMultiCache` calls (including non-`WATCH` `MULTI`/`EXEC` blocks in `clusterClient.DoMulti`) follow `MOVED`/`ASK` transparently. Each hand-off pauses writes on the source node once remaining replication bytes are within `slot-migration-max-failover-repl-bytes` while failover completes, and after ownership changes `delKeysInSlot` blocks the main thread while iterating and deleting moved keys (async unlinking follows `lazyfree-lazy-server-del`); size `ClientOption.ConnWriteTimeout` above the expected pause. `Dedicated()`/`Dedicate()` cluster clients stay pinned to the initial connection and return `MOVED`/`ASK` directly (with or without `WATCH`/`MULTI`) — retrying on the same `DedicatedClient` keeps hitting the old node. For `MOVED`, release it and acquire a new one (`MOVED` schedules a background `lazyRefresh`); for `ASK`, reacquiring may select the same mapped owner because `ASK` does not refresh the slot map, so wait with backoff until ownership changes or explicitly send `ASKING` to the redirect target. For a `WATCH` transaction, restart `WATCH`, the reads, and the transaction in full.
+- **`extended-redis-compatibility=yes`:** Makes `HELLO` report `server: "redis"` and `version: "7.2.4"` (in `INFO server`, `redis_version:7.2.4` is always emitted alongside `server_name:valkey` and `valkey_version`; the flag only switches the field name `server_mode` to `redis_mode`). Because `valkey-go` reads the major version from `HELLO` (`pipe.go`), cluster clients fall back from `CLUSTER SHARDS` to `CLUSTER SLOTS` under this setting unless `ClusterOption.PreferClusterShards` is enabled.
+- **`SWAPDB` tracking invalidations:** `SWAPDB` did not send client-side tracking invalidations prior to Valkey 7.2.17, 8.0.14, 8.1.13, 9.0.9, 9.1.5, and 9.2.2 ([valkey#5690](https://github.com/valkey-io/valkey/pull/5690)), leaving `DoCache`/`DoMultiCache` (and `OnInvalidations`) stale until client-side TTL expiry.
+- **Cluster `CLIENT CAPA redirect`:** Cluster clients do not send `CLIENT CAPA redirect` (`ClientOption.Standalone.EnableRedirect` selects standalone mode only; cluster clients rely on `MOVED`/`ASK`).
+
+---
+
 ## Contributing
 
 Contributions are welcome, including [issues](https://github.com/valkey-io/valkey-go/issues), [pull requests](https://github.com/valkey-io/valkey-go/pulls), and [discussions](https://github.com/valkey-io/valkey-go/discussions).
@@ -849,6 +873,22 @@ Command builders are generated based on the definitions in [./hack/cmds](./hack/
 ```sh
 go generate
 ```
+
+### Syncing with a New Valkey Release
+
+When Valkey ships a new release, compare its command definitions against the builders with `serverdiff`:
+
+```sh
+git clone --depth 1 --branch <version> https://github.com/valkey-io/valkey.git ../valkey
+go run ./hack/cmds/serverdiff -server ../valkey/src/commands -since <minor>.0
+```
+
+The report lists server commands without a builder, argument tokens a builder lacks, and `READONLY` or `BLOCKING`
+commands that are not classified in [./hack/cmds/gen.go](./hack/cmds/gen.go). Then:
+
+1. Add missing commands and options to [./hack/cmds](./hack/cmds) with their `since` version.
+2. Classify new commands in `hack/cmds/gen.go`: add read-only commands to `readOnlyCMDs` (and cacheable reads to `cacheableCMDs`), always-blocking commands to `blockingCMDs` (commands with an optional `BLOCK` argument such as `XREAD`/`XREADGROUP` are tagged dynamically), and special commands to `noRetCMDs`, `unsubCMDs`, `mtGetCMDs`, or `scrRoCMDs` instead of `readOnlyCMDs` as appropriate. Do not place a command in more than one of the six non-cacheable maps (`rootCf` panics on collision).
+3. Run `go generate` (requires `goimports`), re-run `serverdiff` to confirm only intentional differences remain, add version-gated tests, and update the [Valkey Server Compatibility](#valkey-server-compatibility) table above.
 
 ### Testing
 
