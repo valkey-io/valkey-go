@@ -1508,7 +1508,8 @@ func (s batchedLRU) Flights(now time.Time, reqs []FlightRequest, resps []FlightR
 //	Adapter:          NewSimpleCacheAdapter, whose Flights finds the hits of a batch under one read lock.
 //	AdapterUnbatched: the same adapter behind a CacheStore without Flights: one Flight call, and one read lock, per command.
 //
-// The keys are never set, so every GET is answered with nil, which is cached like any other response.
+// The keys are never set, so every GET is answered with nil, which is cached like any other response. Each case reads
+// its keys under a new prefix, so data that is already on the server, and its TTL, does not matter.
 func BenchmarkClientSideCachingDoMultiCacheHit(b *testing.B) {
 	setup := func(b *testing.B, fn NewCacheStoreFn) *mux {
 		c := makeMux("127.0.0.1:6379", &ClientOption{CacheSizeEachConn: DefaultCacheBytes, NewCacheStoreFn: fn}, func(_ context.Context, dst string, opt *ClientOption) (conn net.Conn, err error) {
@@ -1540,9 +1541,10 @@ func BenchmarkClientSideCachingDoMultiCacheHit(b *testing.B) {
 		for _, size := range []int{1, 2, 8, 32, 128} {
 			b.Run(store.name+"/"+strconv.Itoa(size), func(b *testing.B) {
 				m := setup(b, store.fn)
+				prefix := "domulticachehit" + strconv.FormatInt(time.Now().UnixNano(), 36) + ":"
 				batch := make([]CacheableTTL, size)
 				for i := range batch {
-					batch[i] = CT(Cacheable(cmds.NewCompleted([]string{"GET", "domulticachehit" + strconv.Itoa(i)})), time.Hour)
+					batch[i] = CT(Cacheable(cmds.NewCompleted([]string{"GET", prefix + strconv.Itoa(i)})), time.Hour)
 				}
 				m.DoMultiCache(context.Background(), batch...) // fill the client side cache
 				for _, resp := range m.DoMultiCache(context.Background(), batch...).s {
