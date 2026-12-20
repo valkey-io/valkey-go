@@ -168,6 +168,9 @@ func (c *clusterClient) lazyRefresh() {
 // use the current slot map, and the refresh rate no longer follows the request rate. Only a successful refresh
 // starts the interval: while refreshes fail, every pick still refreshes and returns the refresh error.
 func (c *clusterClient) refreshOnNoSlot(ctx context.Context) error {
+	if atomic.LoadUint32(&c.stop) != 0 {
+		return ErrClosing
+	}
 	if ts := c.noSlotTs.Load(); ts != nil && time.Since(*ts) < noSlotRetryInterval {
 		return nil
 	}
@@ -719,7 +722,9 @@ func (c *clusterClient) waitForPrimary(ctx context.Context, repick func() bool, 
 		}
 		return ErrNoSlot
 	}
-	timer := time.NewTimer(noSlotRetryInterval)
+	// The pick loops get here only after refreshOnNoSlot returned nil, which leaves noSlotTs set.
+	// Wake when refreshOnNoSlot allows the next refresh, so the picks waiting here share that refresh.
+	timer := time.NewTimer(noSlotRetryInterval - time.Since(*c.noSlotTs.Load()))
 	defer timer.Stop()
 	select {
 	case <-timer.C:
