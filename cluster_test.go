@@ -14036,3 +14036,63 @@ func TestClusterClientComplexCommandsLearnFromMoved(t *testing.T) {
 		})
 	}
 }
+
+func TestClusterClientExecRetryTransaction(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+
+	var calls int
+	var seen [][]string
+	client, err := newClusterClient(
+		&ClientOption{InitAddress: []string{"127.0.0.1:0"}},
+		func(dst string, opt *ClientOption) conn {
+			return &mockConn{
+				DoFn: func(cmd Completed) ValkeyResult {
+					return slotsResp
+				},
+				DoMultiFn: func(multi ...Completed) *valkeyresults {
+					calls++
+					cmds := make([]string, len(multi))
+					for i, cm := range multi {
+						cmds[i] = strings.Join(cm.Commands(), " ")
+					}
+					seen = append(seen, cmds)
+					if calls == 1 {
+						return &valkeyresults{s: []ValkeyResult{
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('+', "QUEUED"), nil),
+							NewResult(strmsg('-', "MOVED 0 127.0.2.1:0"), nil),
+						}}
+					}
+					if len(multi) != 3 || multi[0].Commands()[0] != "MULTI" || multi[2].Commands()[0] != "EXEC" {
+						return &valkeyresults{s: []ValkeyResult{
+							NewResult(strmsg('-', "ERR EXEC without MULTI"), nil),
+						}}
+					}
+					return &valkeyresults{s: []ValkeyResult{
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "QUEUED"), nil),
+						NewResult(slicemsg('*', []ValkeyMessage{strmsg('+', "OK")}), nil),
+					}}
+				},
+			}
+		},
+		newRetryer(func(attempts int, cmd Completed, err error) time.Duration {
+			return 0
+		}),
+	)
+	if err != nil {
+		t.Fatalf("unexpected err %v", err)
+	}
+	defer client.Close()
+
+	b := client.B()
+	resps := client.DoMulti(context.Background(), b.Multi().Build(), b.Set().Key("k").Value("v").Build(), b.Exec().Build())
+	for i, resp := range resps {
+		if err := resp.Error(); err != nil {
+			t.Fatalf("resp[%d] unexpected err %v (seen=%v)", i, err, seen)
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("expected 2 DoMulti calls, got %d (seen=%v)", calls, seen)
+	}
+}

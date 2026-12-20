@@ -1120,9 +1120,9 @@ func (c *clusterClient) doresultfn(
 				nc = c.redirectOrNew(addr, cc, cm.Slot(), mode)
 			}
 			if hasInit && ei < i { // find out if there is a transaction block or not.
-				for mi = i; mi >= 0 && !isMulti(commands[mi]) && !isExec(commands[mi]); mi-- {
+				for mi = i; mi >= 0 && !isMulti(commands[mi]) && (mi == i || !isExec(commands[mi])); mi-- {
 				}
-				for ei = i; ei < len(commands) && !isMulti(commands[ei]) && !isExec(commands[ei]); ei++ {
+				for ei = i; ei < len(commands) && (ei == i || !isMulti(commands[ei])) && !isExec(commands[ei]); ei++ {
 				}
 				if mi >= 0 && ei < len(commands) && isMulti(commands[mi]) && isExec(commands[ei]) && resps[mi].val.string() == ok { // a transaction is found.
 					mu.Lock()
