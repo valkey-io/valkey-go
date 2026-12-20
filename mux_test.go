@@ -1542,7 +1542,7 @@ func BenchmarkClientSideCachingDoMultiCacheHit(b *testing.B) {
 				m := setup(b, store.fn)
 				batch := make([]CacheableTTL, size)
 				for i := range batch {
-					batch[i] = CT(Cacheable(cmds.NewCompleted([]string{"GET", "domulticachehit" + strconv.Itoa(i)})), time.Minute)
+					batch[i] = CT(Cacheable(cmds.NewCompleted([]string{"GET", "domulticachehit" + strconv.Itoa(i)})), time.Hour)
 				}
 				m.DoMultiCache(context.Background(), batch...) // fill the client side cache
 				for _, resp := range m.DoMultiCache(context.Background(), batch...).s {
