@@ -7866,9 +7866,21 @@ func (s *skippingStore) Flights(now time.Time, reqs []FlightRequest, resps []Fli
 	}
 }
 
+// scribblingStore is a BatchedCacheStore over another store whose Flights overwrites the keys of the requests that
+// it is lent, as a store that uses them as scratch space would.
+type scribblingStore struct{ CacheStore }
+
+func (s scribblingStore) Flights(now time.Time, reqs []FlightRequest, resps []FlightResponse) {
+	for i, r := range reqs {
+		resps[i].Value, resps[i].Entry = s.CacheStore.Flight(r.Key, r.Cmd, r.TTL, now)
+		reqs[i].Key = "scribbled"
+	}
+}
+
 // TestClientSideCachingDoMultiCacheBatchedCacheStoreResponses checks how DoMultiCache reads the responses
 // of Flights, on both wires: a slot that Flights leaves untouched is a cache miss, a command repeated in a
-// batch is sent once, and the buffers that Flights fills are cleared before the next batch uses them.
+// batch is sent once, the keys that Flights may overwrite in reqs are not used to build the commands that are
+// sent, and the buffers that Flights fills are cleared before the next batch uses them.
 func TestClientSideCachingDoMultiCacheBatchedCacheStoreResponses(t *testing.T) {
 	for _, static := range []bool{false, true} {
 		name := "Standard"
@@ -7904,6 +7916,17 @@ func TestClientSideCachingDoMultiCacheBatchedCacheStoreResponses(t *testing.T) {
 					}
 				}
 				doMultiCacheGets(t, p, static, true, "a", "b", "a")
+			})
+			t.Run("RequestKeysAreNotTrusted", func(t *testing.T) {
+				defer ShouldNotLeak(SetupLeakDetection())
+				p, mock, cancel, _ := setup(t, ClientOption{NewCacheStoreFn: func(option CacheStoreOption) CacheStore {
+					return scribblingStore{newLRU(option)}
+				}})
+				defer cancel()
+				// the PTTL of a miss on the standard wire must name the key of its command, not what Flights left in reqs
+				go expectDoMultiCache(mock, static, "a", "b")
+				doMultiCacheGets(t, p, static, false, "a", "b")
+				doMultiCacheGets(t, p, static, true, "a", "b")
 			})
 			t.Run("BuffersAreCleared", func(t *testing.T) {
 				defer ShouldNotLeak(SetupLeakDetection())

@@ -1879,7 +1879,7 @@ func (p *pipe) DoMultiCache(ctx context.Context, multi ...CacheableTTL) *valkeyr
 			}
 		}
 		for i, ct := range multi {
-			ck, v, entry := fb.reqs[i].Key, fb.resps[i].Value, fb.resps[i].Entry
+			v, entry := fb.resps[i].Value, fb.resps[i].Entry
 			if v.typ != 0 { // cache hit for one key
 				results.s[i] = NewResult(v, nil)
 				continue
@@ -1891,6 +1891,7 @@ func (p *pipe) DoMultiCache(ctx context.Context, multi ...CacheableTTL) *valkeyr
 			if skipMultiExec {
 				missing = append(missing, p.optInCmd(), Completed(ct.Cmd))
 			} else {
+				ck, _ := cmds.CacheKey(ct.Cmd) // from the command, as fb.reqs may have been written to by the store
 				cmds.ClearStaticTTL(&ct.Cmd)
 				missing = append(missing, p.optInCmd(), cmds.MultiCmd, cmds.NewCompleted([]string{"PTTL", ck}), Completed(ct.Cmd), cmds.ExecCmd)
 			}
