@@ -93,3 +93,55 @@ jobs:
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           verbose: true
+
+  # Runs the integration tests and the valkeylock tests on every supported Valkey line.
+  # Unlike the build job, it doesn't retry, so a flaky test fails it.
+  valkey-versions:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        valkey: ['7.2', '8.0', '8.1', '9.0', '9.1', '9.2']
+    env:
+      VALKEY_VERSION: ${{ matrix.valkey }} # picks the image of the Valkey services in docker-compose.yml
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: '1.27.0'
+
+      - name: Start the test servers
+        run: |
+          docker compose up -d
+          sleep 5
+
+      - name: Integration tests
+        run: go test -v -race -count=1 -timeout 30m -run Integration .
+
+      - name: valkeylock tests
+        run: go test -v -race -count=1 -timeout 30m ./valkeylock
+
+  # The example modules sit three directories deep, so prepare-matrix doesn't list them.
+  examples:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [valkeygcp/examples, valkeyotelgcp/examples]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: '1.27.0'
+
+      - name: Build and vet
+        working-directory: ${{ matrix.module }}
+        run: |
+          go build -o "$RUNNER_TEMP/" ./...
+          go vet ./...
