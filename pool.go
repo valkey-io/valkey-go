@@ -94,12 +94,14 @@ retry:
 	v = p.list[i]
 	p.list[i] = nil
 	p.list = p.list[:i]
+	// StopTimer may peek at the socket, so call it after unlocking, as above.
+	p.cond.L.Unlock()
 	if !v.StopTimer() || v.Error() != nil {
+		p.cond.L.Lock()
 		p.size--
 		v.Close()
 		goto retry
 	}
-	p.cond.L.Unlock()
 	return v
 }
 

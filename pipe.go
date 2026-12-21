@@ -89,7 +89,6 @@ type pipe struct {
 	pinggap         time.Duration
 	maxFlushDelay   time.Duration
 	lftm            time.Duration // lifetime
-	idle            *idleCheck    // peeks at the socket of an idle nobg pipe, nil if it cannot
 	wrCounter       atomic.Uint64
 	version         int32
 	blcksig         int32
@@ -139,8 +138,6 @@ func _newPipe(ctx context.Context, connFn func(context.Context) (net.Conn, error
 		p.psubs = newSubs()
 		p.ssubs = newSubs()
 		p.close = make(chan struct{})
-	} else {
-		p.idle = newIdleCheck(conn)
 	}
 	if !nobg && !option.DisableCache {
 		cacheStoreFn := option.NewCacheStoreFn
@@ -2045,7 +2042,7 @@ func (p *pipe) StopTimer() bool {
 		if p.authTimer != nil {
 			stopped = p.authTimer.Stop() && stopped
 		}
-		stopped = stopped && !p.idle.broken()
+		stopped = stopped && !connBroken(p.conn)
 	}
 	return stopped
 }

@@ -661,11 +661,15 @@ func TestPoolWithCtxTimeout(t *testing.T) {
 	})
 }
 
-func TestPoolIdleConnCheck(t *testing.T) {
+func skipWithoutIdleConnCheck(tb testing.TB) {
 	switch runtime.GOOS {
 	case "windows", "plan9", "js", "wasip1", "aix":
-		t.Skip("idle connections are not checked on this platform")
+		tb.Skip("idle connections are not checked on this platform")
 	}
+}
+
+func TestPoolIdleConnCheck(t *testing.T) {
+	skipWithoutIdleConnCheck(t)
 	defer ShouldNotLeak(SetupLeakDetection())
 	dir, n := t.TempDir(), 0
 	setup := func(t *testing.T) (*pool, wire, net.Conn) {
@@ -680,7 +684,7 @@ func TestPoolIdleConnCheck(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			return &pipe{conn: c, r: bufio.NewReader(c), idle: newIdleCheck(c)}
+			return &pipe{conn: c, r: bufio.NewReader(c)}
 		})
 		w := p.Acquire(context.Background())
 		s, err := ln.Accept()
@@ -725,6 +729,7 @@ func TestPoolIdleConnCheck(t *testing.T) {
 }
 
 func BenchmarkIdleCheck(b *testing.B) {
+	skipWithoutIdleConnCheck(b)
 	ln, err := net.Listen("unix", filepath.Join(b.TempDir(), "s"))
 	if err != nil {
 		b.Fatal(err)
@@ -735,10 +740,9 @@ func BenchmarkIdleCheck(b *testing.B) {
 		b.Fatal(err)
 	}
 	defer c.Close()
-	check := newIdleCheck(c)
 	b.ReportAllocs()
 	for b.Loop() {
-		if check.broken() {
+		if connBroken(c) {
 			b.Fatal("healthy conn reported broken")
 		}
 	}

@@ -3,53 +3,44 @@
 package valkey
 
 import (
+	"crypto/tls"
 	"net"
 	"syscall"
 )
 
-// idleCheck peeks at the socket of an idle connection without blocking or
-// allocating. It is built once per pipe, so broken costs one recv syscall.
-type idleCheck struct {
-	rc   syscall.RawConn
-	peek func(fd uintptr)
-	bad  bool
-}
-
-// newIdleCheck returns nil for a net.Conn that does not expose its socket.
-func newIdleCheck(conn net.Conn) *idleCheck {
-	if c, ok := conn.(interface{ NetConn() net.Conn }); ok { // *tls.Conn
+// connBroken peeks at the socket of an idle connection without blocking, and
+// reports whether the peer closed or reset it, or data is waiting on it.
+// SyscallConn is called on the concrete types, so the compiler inlines it and
+// devirtualizes Control: nothing escapes, and the check does not allocate.
+// Control ignores deadlines, so an expired one left by the last command does
+// not matter. Connections of other types are not checked.
+func connBroken(conn net.Conn) (bad bool) {
+	if c, ok := conn.(*tls.Conn); ok {
 		conn = c.NetConn()
 	}
-	sc, ok := conn.(syscall.Conn)
-	if !ok {
-		return nil
+	var rc syscall.RawConn
+	var err error
+	switch c := conn.(type) {
+	case *net.TCPConn:
+		rc, err = c.SyscallConn()
+	case *net.UnixConn:
+		rc, err = c.SyscallConn()
+	default:
+		return false
 	}
-	rc, err := sc.SyscallConn()
 	if err != nil {
-		return nil
+		return true
 	}
-	c := &idleCheck{rc: rc}
-	c.peek = func(fd uintptr) {
+	if err = rc.Control(func(fd uintptr) {
 		var buf [1]byte
 		_, _, err := syscall.Recvfrom(int(fd), buf[:], syscall.MSG_PEEK|syscall.MSG_DONTWAIT)
 		// Only EAGAIN means nothing has arrived. No error means EOF, when the
 		// peer closed the connection, or data an idle connection should not
 		// have: a stale reply, or a TLS alert sent before the close. Any other
 		// error is a reset or a closed socket.
-		c.bad = err != syscall.EAGAIN && err != syscall.EWOULDBLOCK
-	}
-	return c
-}
-
-// broken reports whether the peer closed or reset the connection, or data is
-// waiting on it. Control ignores deadlines, so an expired one left by the
-// last command does not matter.
-func (c *idleCheck) broken() bool {
-	if c == nil {
-		return false
-	}
-	if err := c.rc.Control(c.peek); err != nil {
+		bad = err != syscall.EAGAIN && err != syscall.EWOULDBLOCK
+	}); err != nil {
 		return true
 	}
-	return c.bad
+	return bad
 }
