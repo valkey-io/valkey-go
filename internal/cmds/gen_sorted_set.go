@@ -1344,6 +1344,11 @@ func (c ZrangeLimit) Withscores() ZrangeWithscores {
 	return (ZrangeWithscores)(c)
 }
 
+func (c ZrangeLimit) Xx() ZrangeXx {
+	c.cs.s = append(c.cs.s, "XX")
+	return (ZrangeXx)(c)
+}
+
 func (c ZrangeLimit) Build() Completed {
 	c.cs.Build()
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
@@ -1379,6 +1384,11 @@ func (c ZrangeRangeMinMax) Limit(offset int64, count int64) ZrangeLimit {
 func (c ZrangeRangeMinMax) Withscores() ZrangeWithscores {
 	c.cs.s = append(c.cs.s, "WITHSCORES")
 	return (ZrangeWithscores)(c)
+}
+
+func (c ZrangeRangeMinMax) Xx() ZrangeXx {
+	c.cs.s = append(c.cs.s, "XX")
+	return (ZrangeXx)(c)
 }
 
 func (c ZrangeRangeMinMax) Build() Completed {
@@ -1432,6 +1442,11 @@ func (c ZrangeRangeStartStop) Withscores() ZrangeWithscores {
 	return (ZrangeWithscores)(c)
 }
 
+func (c ZrangeRangeStartStop) Xx() ZrangeXx {
+	c.cs.s = append(c.cs.s, "XX")
+	return (ZrangeXx)(c)
+}
+
 func (c ZrangeRangeStartStop) Build() Completed {
 	c.cs.Build()
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
@@ -1452,6 +1467,11 @@ func (c ZrangeRev) Limit(offset int64, count int64) ZrangeLimit {
 func (c ZrangeRev) Withscores() ZrangeWithscores {
 	c.cs.s = append(c.cs.s, "WITHSCORES")
 	return (ZrangeWithscores)(c)
+}
+
+func (c ZrangeRev) Xx() ZrangeXx {
+	c.cs.s = append(c.cs.s, "XX")
+	return (ZrangeXx)(c)
 }
 
 func (c ZrangeRev) Build() Completed {
@@ -1481,6 +1501,11 @@ func (c ZrangeSortbyBylex) Withscores() ZrangeWithscores {
 	return (ZrangeWithscores)(c)
 }
 
+func (c ZrangeSortbyBylex) Xx() ZrangeXx {
+	c.cs.s = append(c.cs.s, "XX")
+	return (ZrangeXx)(c)
+}
+
 func (c ZrangeSortbyBylex) Build() Completed {
 	c.cs.Build()
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
@@ -1508,6 +1533,11 @@ func (c ZrangeSortbyByscore) Withscores() ZrangeWithscores {
 	return (ZrangeWithscores)(c)
 }
 
+func (c ZrangeSortbyByscore) Xx() ZrangeXx {
+	c.cs.s = append(c.cs.s, "XX")
+	return (ZrangeXx)(c)
+}
+
 func (c ZrangeSortbyByscore) Build() Completed {
 	c.cs.Build()
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
@@ -1520,12 +1550,29 @@ func (c ZrangeSortbyByscore) Cache() Cacheable {
 
 type ZrangeWithscores Incomplete
 
+func (c ZrangeWithscores) Xx() ZrangeXx {
+	c.cs.s = append(c.cs.s, "XX")
+	return (ZrangeXx)(c)
+}
+
 func (c ZrangeWithscores) Build() Completed {
 	c.cs.Build()
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
 
 func (c ZrangeWithscores) Cache() Cacheable {
+	c.cs.Build()
+	return Cacheable{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type ZrangeXx Incomplete
+
+func (c ZrangeXx) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+func (c ZrangeXx) Cache() Cacheable {
 	c.cs.Build()
 	return Cacheable{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
@@ -1557,6 +1604,11 @@ func (c ZrangebylexKey) Min(min string) ZrangebylexMin {
 
 type ZrangebylexLimit Incomplete
 
+func (c ZrangebylexLimit) Xx() ZrangebylexXx {
+	c.cs.s = append(c.cs.s, "XX")
+	return (ZrangebylexXx)(c)
+}
+
 func (c ZrangebylexLimit) Build() Completed {
 	c.cs.Build()
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
@@ -1574,6 +1626,11 @@ func (c ZrangebylexMax) Limit(offset int64, count int64) ZrangebylexLimit {
 	return (ZrangebylexLimit)(c)
 }
 
+func (c ZrangebylexMax) Xx() ZrangebylexXx {
+	c.cs.s = append(c.cs.s, "XX")
+	return (ZrangebylexXx)(c)
+}
+
 func (c ZrangebylexMax) Build() Completed {
 	c.cs.Build()
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
@@ -1589,6 +1646,18 @@ type ZrangebylexMin Incomplete
 func (c ZrangebylexMin) Max(max string) ZrangebylexMax {
 	c.cs.s = append(c.cs.s, max)
 	return (ZrangebylexMax)(c)
+}
+
+type ZrangebylexXx Incomplete
+
+func (c ZrangebylexXx) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+func (c ZrangebylexXx) Cache() Cacheable {
+	c.cs.Build()
+	return Cacheable{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
 
 type Zrangebyscore Incomplete
@@ -1618,6 +1687,11 @@ func (c ZrangebyscoreKey) Min(min string) ZrangebyscoreMin {
 
 type ZrangebyscoreLimit Incomplete
 
+func (c ZrangebyscoreLimit) Xx() ZrangebyscoreXx {
+	c.cs.s = append(c.cs.s, "XX")
+	return (ZrangebyscoreXx)(c)
+}
+
 func (c ZrangebyscoreLimit) Build() Completed {
 	c.cs.Build()
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
@@ -1638,6 +1712,11 @@ func (c ZrangebyscoreMax) Withscores() ZrangebyscoreWithscores {
 func (c ZrangebyscoreMax) Limit(offset int64, count int64) ZrangebyscoreLimit {
 	c.cs.s = append(c.cs.s, "LIMIT", strconv.FormatInt(offset, 10), strconv.FormatInt(count, 10))
 	return (ZrangebyscoreLimit)(c)
+}
+
+func (c ZrangebyscoreMax) Xx() ZrangebyscoreXx {
+	c.cs.s = append(c.cs.s, "XX")
+	return (ZrangebyscoreXx)(c)
 }
 
 func (c ZrangebyscoreMax) Build() Completed {
@@ -1664,12 +1743,29 @@ func (c ZrangebyscoreWithscores) Limit(offset int64, count int64) ZrangebyscoreL
 	return (ZrangebyscoreLimit)(c)
 }
 
+func (c ZrangebyscoreWithscores) Xx() ZrangebyscoreXx {
+	c.cs.s = append(c.cs.s, "XX")
+	return (ZrangebyscoreXx)(c)
+}
+
 func (c ZrangebyscoreWithscores) Build() Completed {
 	c.cs.Build()
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
 
 func (c ZrangebyscoreWithscores) Cache() Cacheable {
+	c.cs.Build()
+	return Cacheable{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type ZrangebyscoreXx Incomplete
+
+func (c ZrangebyscoreXx) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+func (c ZrangebyscoreXx) Cache() Cacheable {
 	c.cs.Build()
 	return Cacheable{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
@@ -2084,6 +2180,11 @@ func (c ZrevrangeStop) Withscores() ZrevrangeWithscores {
 	return (ZrevrangeWithscores)(c)
 }
 
+func (c ZrevrangeStop) Xx() ZrevrangeXx {
+	c.cs.s = append(c.cs.s, "XX")
+	return (ZrevrangeXx)(c)
+}
+
 func (c ZrevrangeStop) Build() Completed {
 	c.cs.Build()
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
@@ -2096,12 +2197,29 @@ func (c ZrevrangeStop) Cache() Cacheable {
 
 type ZrevrangeWithscores Incomplete
 
+func (c ZrevrangeWithscores) Xx() ZrevrangeXx {
+	c.cs.s = append(c.cs.s, "XX")
+	return (ZrevrangeXx)(c)
+}
+
 func (c ZrevrangeWithscores) Build() Completed {
 	c.cs.Build()
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
 
 func (c ZrevrangeWithscores) Cache() Cacheable {
+	c.cs.Build()
+	return Cacheable{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type ZrevrangeXx Incomplete
+
+func (c ZrevrangeXx) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+func (c ZrevrangeXx) Cache() Cacheable {
 	c.cs.Build()
 	return Cacheable{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
@@ -2133,6 +2251,11 @@ func (c ZrevrangebylexKey) Max(max string) ZrevrangebylexMax {
 
 type ZrevrangebylexLimit Incomplete
 
+func (c ZrevrangebylexLimit) Xx() ZrevrangebylexXx {
+	c.cs.s = append(c.cs.s, "XX")
+	return (ZrevrangebylexXx)(c)
+}
+
 func (c ZrevrangebylexLimit) Build() Completed {
 	c.cs.Build()
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
@@ -2157,12 +2280,29 @@ func (c ZrevrangebylexMin) Limit(offset int64, count int64) ZrevrangebylexLimit 
 	return (ZrevrangebylexLimit)(c)
 }
 
+func (c ZrevrangebylexMin) Xx() ZrevrangebylexXx {
+	c.cs.s = append(c.cs.s, "XX")
+	return (ZrevrangebylexXx)(c)
+}
+
 func (c ZrevrangebylexMin) Build() Completed {
 	c.cs.Build()
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
 
 func (c ZrevrangebylexMin) Cache() Cacheable {
+	c.cs.Build()
+	return Cacheable{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type ZrevrangebylexXx Incomplete
+
+func (c ZrevrangebylexXx) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+func (c ZrevrangebylexXx) Cache() Cacheable {
 	c.cs.Build()
 	return Cacheable{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
@@ -2194,6 +2334,11 @@ func (c ZrevrangebyscoreKey) Max(max string) ZrevrangebyscoreMax {
 
 type ZrevrangebyscoreLimit Incomplete
 
+func (c ZrevrangebyscoreLimit) Xx() ZrevrangebyscoreXx {
+	c.cs.s = append(c.cs.s, "XX")
+	return (ZrevrangebyscoreXx)(c)
+}
+
 func (c ZrevrangebyscoreLimit) Build() Completed {
 	c.cs.Build()
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
@@ -2223,6 +2368,11 @@ func (c ZrevrangebyscoreMin) Limit(offset int64, count int64) ZrevrangebyscoreLi
 	return (ZrevrangebyscoreLimit)(c)
 }
 
+func (c ZrevrangebyscoreMin) Xx() ZrevrangebyscoreXx {
+	c.cs.s = append(c.cs.s, "XX")
+	return (ZrevrangebyscoreXx)(c)
+}
+
 func (c ZrevrangebyscoreMin) Build() Completed {
 	c.cs.Build()
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
@@ -2240,12 +2390,29 @@ func (c ZrevrangebyscoreWithscores) Limit(offset int64, count int64) Zrevrangeby
 	return (ZrevrangebyscoreLimit)(c)
 }
 
+func (c ZrevrangebyscoreWithscores) Xx() ZrevrangebyscoreXx {
+	c.cs.s = append(c.cs.s, "XX")
+	return (ZrevrangebyscoreXx)(c)
+}
+
 func (c ZrevrangebyscoreWithscores) Build() Completed {
 	c.cs.Build()
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
 
 func (c ZrevrangebyscoreWithscores) Cache() Cacheable {
+	c.cs.Build()
+	return Cacheable{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type ZrevrangebyscoreXx Incomplete
+
+func (c ZrevrangebyscoreXx) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+func (c ZrevrangebyscoreXx) Cache() Cacheable {
 	c.cs.Build()
 	return Cacheable{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }

@@ -293,7 +293,7 @@ func (c HexpireatUnixTimeSeconds) Fields() HexpireatFields {
 type Hexpiretime Incomplete
 
 func (b Builder) Hexpiretime() (c Hexpiretime) {
-	c = Hexpiretime{cs: get(), ks: b.ks}
+	c = Hexpiretime{cs: get(), ks: b.ks, cf: int16(readonly)}
 	c.cs.s = append(c.cs.s, "HEXPIRETIME")
 	return c
 }
@@ -318,6 +318,11 @@ func (c HexpiretimeField) Field(field ...string) HexpiretimeField {
 func (c HexpiretimeField) Build() Completed {
 	c.cs.Build()
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+func (c HexpiretimeField) Cache() Cacheable {
+	c.cs.Build()
+	return Cacheable{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
 
 type HexpiretimeFields Incomplete
@@ -1052,7 +1057,7 @@ func (c HpexpireatUnixTimeMilliseconds) Fields() HpexpireatFields {
 type Hpexpiretime Incomplete
 
 func (b Builder) Hpexpiretime() (c Hpexpiretime) {
-	c = Hpexpiretime{cs: get(), ks: b.ks}
+	c = Hpexpiretime{cs: get(), ks: b.ks, cf: int16(readonly)}
 	c.cs.s = append(c.cs.s, "HPEXPIRETIME")
 	return c
 }
@@ -1079,6 +1084,11 @@ func (c HpexpiretimeField) Build() Completed {
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
 
+func (c HpexpiretimeField) Cache() Cacheable {
+	c.cs.Build()
+	return Cacheable{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
 type HpexpiretimeFields Incomplete
 
 func (c HpexpiretimeFields) Numfields(numfields int64) HpexpiretimeNumfields {
@@ -1103,7 +1113,7 @@ func (c HpexpiretimeNumfields) Field(field ...string) HpexpiretimeField {
 type Hpttl Incomplete
 
 func (b Builder) Hpttl() (c Hpttl) {
-	c = Hpttl{cs: get(), ks: b.ks}
+	c = Hpttl{cs: get(), ks: b.ks, cf: int16(readonly)}
 	c.cs.s = append(c.cs.s, "HPTTL")
 	return c
 }
@@ -1128,6 +1138,11 @@ func (c HpttlField) Field(field ...string) HpttlField {
 func (c HpttlField) Build() Completed {
 	c.cs.Build()
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+func (c HpttlField) Cache() Cacheable {
+	c.cs.Build()
+	return Cacheable{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
 
 type HpttlFields Incomplete
@@ -1457,6 +1472,16 @@ func (c HsetexFields) Numfields(numfields int64) HsetexNumfields {
 
 type HsetexKey Incomplete
 
+func (c HsetexKey) Nx() HsetexKeyConditionNx {
+	c.cs.s = append(c.cs.s, "NX")
+	return (HsetexKeyConditionNx)(c)
+}
+
+func (c HsetexKey) Xx() HsetexKeyConditionXx {
+	c.cs.s = append(c.cs.s, "XX")
+	return (HsetexKeyConditionXx)(c)
+}
+
 func (c HsetexKey) Fnx() HsetexConditionFnx {
 	c.cs.s = append(c.cs.s, "FNX")
 	return (HsetexConditionFnx)(c)
@@ -1493,6 +1518,90 @@ func (c HsetexKey) Keepttl() HsetexExpirationKeepttl {
 }
 
 func (c HsetexKey) Fields() HsetexFields {
+	c.cs.s = append(c.cs.s, "FIELDS")
+	return (HsetexFields)(c)
+}
+
+type HsetexKeyConditionNx Incomplete
+
+func (c HsetexKeyConditionNx) Fnx() HsetexConditionFnx {
+	c.cs.s = append(c.cs.s, "FNX")
+	return (HsetexConditionFnx)(c)
+}
+
+func (c HsetexKeyConditionNx) Fxx() HsetexConditionFxx {
+	c.cs.s = append(c.cs.s, "FXX")
+	return (HsetexConditionFxx)(c)
+}
+
+func (c HsetexKeyConditionNx) Ex(ex int64) HsetexExpirationEx {
+	c.cs.s = append(c.cs.s, "EX", strconv.FormatInt(ex, 10))
+	return (HsetexExpirationEx)(c)
+}
+
+func (c HsetexKeyConditionNx) Px(px int64) HsetexExpirationPx {
+	c.cs.s = append(c.cs.s, "PX", strconv.FormatInt(px, 10))
+	return (HsetexExpirationPx)(c)
+}
+
+func (c HsetexKeyConditionNx) Exat(exat int64) HsetexExpirationExat {
+	c.cs.s = append(c.cs.s, "EXAT", strconv.FormatInt(exat, 10))
+	return (HsetexExpirationExat)(c)
+}
+
+func (c HsetexKeyConditionNx) Pxat(pxat int64) HsetexExpirationPxat {
+	c.cs.s = append(c.cs.s, "PXAT", strconv.FormatInt(pxat, 10))
+	return (HsetexExpirationPxat)(c)
+}
+
+func (c HsetexKeyConditionNx) Keepttl() HsetexExpirationKeepttl {
+	c.cs.s = append(c.cs.s, "KEEPTTL")
+	return (HsetexExpirationKeepttl)(c)
+}
+
+func (c HsetexKeyConditionNx) Fields() HsetexFields {
+	c.cs.s = append(c.cs.s, "FIELDS")
+	return (HsetexFields)(c)
+}
+
+type HsetexKeyConditionXx Incomplete
+
+func (c HsetexKeyConditionXx) Fnx() HsetexConditionFnx {
+	c.cs.s = append(c.cs.s, "FNX")
+	return (HsetexConditionFnx)(c)
+}
+
+func (c HsetexKeyConditionXx) Fxx() HsetexConditionFxx {
+	c.cs.s = append(c.cs.s, "FXX")
+	return (HsetexConditionFxx)(c)
+}
+
+func (c HsetexKeyConditionXx) Ex(ex int64) HsetexExpirationEx {
+	c.cs.s = append(c.cs.s, "EX", strconv.FormatInt(ex, 10))
+	return (HsetexExpirationEx)(c)
+}
+
+func (c HsetexKeyConditionXx) Px(px int64) HsetexExpirationPx {
+	c.cs.s = append(c.cs.s, "PX", strconv.FormatInt(px, 10))
+	return (HsetexExpirationPx)(c)
+}
+
+func (c HsetexKeyConditionXx) Exat(exat int64) HsetexExpirationExat {
+	c.cs.s = append(c.cs.s, "EXAT", strconv.FormatInt(exat, 10))
+	return (HsetexExpirationExat)(c)
+}
+
+func (c HsetexKeyConditionXx) Pxat(pxat int64) HsetexExpirationPxat {
+	c.cs.s = append(c.cs.s, "PXAT", strconv.FormatInt(pxat, 10))
+	return (HsetexExpirationPxat)(c)
+}
+
+func (c HsetexKeyConditionXx) Keepttl() HsetexExpirationKeepttl {
+	c.cs.s = append(c.cs.s, "KEEPTTL")
+	return (HsetexExpirationKeepttl)(c)
+}
+
+func (c HsetexKeyConditionXx) Fields() HsetexFields {
 	c.cs.s = append(c.cs.s, "FIELDS")
 	return (HsetexFields)(c)
 }
@@ -1582,7 +1691,7 @@ func (c HstrlenKey) Field(field string) HstrlenField {
 type Httl Incomplete
 
 func (b Builder) Httl() (c Httl) {
-	c = Httl{cs: get(), ks: b.ks}
+	c = Httl{cs: get(), ks: b.ks, cf: int16(readonly)}
 	c.cs.s = append(c.cs.s, "HTTL")
 	return c
 }
@@ -1607,6 +1716,11 @@ func (c HttlField) Field(field ...string) HttlField {
 func (c HttlField) Build() Completed {
 	c.cs.Build()
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+func (c HttlField) Cache() Cacheable {
+	c.cs.Build()
+	return Cacheable{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
 
 type HttlFields Incomplete
