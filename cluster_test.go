@@ -4527,6 +4527,58 @@ func TestClusterClientErr(t *testing.T) {
 		}
 	})
 
+	t.Run("slot moved DoMulti conditional EXEC redirected", func(t *testing.T) {
+		var count int64
+		var retried []string
+		client, err := newClusterClient(
+			&ClientOption{InitAddress: []string{":0"}},
+			func(dst string, opt *ClientOption) conn {
+				return &mockConn{DoFn: func(cmd Completed) ValkeyResult {
+					return slotsMultiResp
+				}, DoMultiFn: func(multi ...Completed) *valkeyresults {
+					switch atomic.AddInt64(&count, 1) {
+					case 1:
+						// Only EXEC has a key, so the server redirects EXEC itself.
+						return &valkeyresults{s: []ValkeyResult{
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('+', "QUEUED"), nil),
+							NewResult(strmsg('-', "MOVED 0 :1"), nil),
+						}}
+					case 2:
+						for _, cmd := range multi {
+							retried = append(retried, strings.Join(cmd.Commands(), " "))
+						}
+						if len(multi) == 1 { // EXEC alone, without its MULTI
+							return &valkeyresults{s: []ValkeyResult{NewResult(strmsg('-', "ERR EXEC without MULTI"), nil)}}
+						}
+						return &valkeyresults{s: []ValkeyResult{
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('+', "QUEUED"), nil),
+							NewResult(slicemsg('*', []ValkeyMessage{strmsg('+', "PONG")}), nil),
+						}}
+					}
+					return nil
+				}}
+			},
+			newRetryer(defaultRetryDelayFn),
+		)
+		if err != nil {
+			t.Fatalf("unexpected err %v", err)
+		}
+		resps := client.DoMulti(
+			context.Background(),
+			client.B().Multi().Build(),
+			client.B().Ping().Build(),
+			client.B().Exec().Nx("1{t}").Build(),
+		)
+		if want := []string{"MULTI", "PING", "EXEC NX 1{t}"}; !reflect.DeepEqual(retried, want) {
+			t.Fatalf("unexpected retried commands %q, want %q", retried, want)
+		}
+		if v, err := resps[2].AsStrSlice(); err != nil || !reflect.DeepEqual(v, []string{"PONG"}) {
+			t.Fatalf("unexpected resp %v %v", v, err)
+		}
+	})
+
 	t.Run("slot moved DoMulti transactions ASKING", func(t *testing.T) {
 		var count int64
 		client, err := newClusterClient(
@@ -12205,6 +12257,24 @@ func TestClusterDoMultiTransactionNeverGoesToReplica(t *testing.T) {
 	}
 	if got := atomic.LoadInt64(&primaryCalls); got != 2 {
 		t.Fatalf("primary DoMulti calls = %d; want 2 (initial send + retry)", got)
+	}
+}
+
+func TestIsExec(t *testing.T) {
+	b := cmds.NewBuilder(cmds.NoSlot)
+	for _, tc := range []struct {
+		cmd  Completed
+		want bool
+	}{
+		{cmd: b.Exec().Build(), want: true},
+		{cmd: b.Exec().Ifeq("k").Value("v").Build(), want: true},
+		{cmd: b.Exec().Ifne("k").Value("v").Nx("k2").Xx("k3").Build(), want: true},
+		{cmd: b.Multi().Build(), want: false},
+		{cmd: b.Get().Key("EXEC").Build(), want: false},
+	} {
+		if got := isExec(tc.cmd); got != tc.want {
+			t.Errorf("isExec(%q) = %v, want %v", tc.cmd.Commands(), got, tc.want)
+		}
 	}
 }
 

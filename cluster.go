@@ -1075,8 +1075,11 @@ func (c *clusterClient) pickMulti(ctx context.Context, multi []Completed) (*conn
 func isMulti(cmd Completed) bool {
 	return len(cmd.Commands()) == 1 && cmd.Commands()[0] == "MULTI"
 }
+
+// isExec reports whether cmd is EXEC, with or without conditions such as EXEC IFEQ key value (Valkey 9.2+).
 func isExec(cmd Completed) bool {
-	return len(cmd.Commands()) == 1 && cmd.Commands()[0] == "EXEC"
+	c := cmd.Commands()
+	return len(c) > 0 && c[0] == "EXEC"
 }
 
 // endsTransaction identifies replies that close an open transaction during lifetime recovery.
@@ -1120,7 +1123,12 @@ func (c *clusterClient) doresultfn(
 				nc = c.redirectOrNew(addr, cc, cm.Slot(), mode)
 			}
 			if hasInit && ei < i { // find out if there is a transaction block or not.
-				for mi = i; mi >= 0 && !isMulti(commands[mi]) && !isExec(commands[mi]); mi-- {
+				mi = i
+				// EXEC itself can be redirected by the slot of a condition key, so look for MULTI before it.
+				if isExec(commands[i]) {
+					mi--
+				}
+				for ; mi >= 0 && !isMulti(commands[mi]) && !isExec(commands[mi]); mi-- {
 				}
 				for ei = i; ei < len(commands) && !isMulti(commands[ei]) && !isExec(commands[ei]); ei++ {
 				}
