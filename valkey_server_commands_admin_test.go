@@ -2,6 +2,7 @@ package valkey
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"slices"
 	"sort"
@@ -32,7 +33,8 @@ func TestServerCommandsAdmin(t *testing.T) {
 	defer cancel()
 
 	t.Run("ACL roles", func(t *testing.T) {
-		const role = "valkey-go-test-role"
+		// a name per run, so runs that share a server don't change or delete each other's role
+		role := fmt.Sprintf("valkey-go-test-role-%d", time.Now().UnixNano())
 		if err := client.Do(ctx, client.B().AclSetrole().Rolename(role).Rule("+@read", "~cache:*").Build()).Error(); err != nil {
 			if strings.Contains(err.Error(), "unknown subcommand") {
 				t.Skipf("ACL roles are not supported: %v", err)
