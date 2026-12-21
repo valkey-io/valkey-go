@@ -3336,6 +3336,20 @@ func TestClientSideCachingDoMultiCache(t *testing.T) {
 			},
 		})
 	})
+	t.Run("Batched", func(t *testing.T) {
+		testfn(t, ClientOption{
+			NewCacheStoreFn: func(option CacheStoreOption) CacheStore {
+				return &batchedStore{CacheStore: NewSimpleCacheAdapter(&simple{store: map[string]ValkeyMessage{}})}
+			},
+		})
+	})
+	t.Run("Unbatched", func(t *testing.T) {
+		testfn(t, ClientOption{
+			NewCacheStoreFn: func(option CacheStoreOption) CacheStore {
+				return unbatchedStore{NewSimpleCacheAdapter(&simple{store: map[string]ValkeyMessage{}})}
+			},
+		})
+	})
 }
 
 func TestClientSideCachingExecAbortDoMultiCache(t *testing.T) {
@@ -7715,16 +7729,16 @@ func TestClientSideCachingStaticClientTTLDoCacheCancelOnTransportError(t *testin
 }
 
 // TestClientSideCachingStaticClientTTLDoMultiCache_CustomCacheStore exercises
-// the non-LRU branch of DoMultiCache. When NewCacheStoreFn returns a custom
-// CacheStore (anything that isn't *lru, e.g. via NewSimpleCacheAdapter), the
-// missing-list build loop takes a separate per-key Flight() path instead of
-// the LRU's batch Flights() optimization; the skipMultiExec arm of that path
-// needs its own coverage.
+// the non-batched branch of DoMultiCache. When NewCacheStoreFn returns a custom
+// CacheStore that isn't a BatchedCacheStore (here the simple-cache adapter with
+// its Flights hidden), the missing-list build loop takes a separate per-key
+// Flight() path instead of the batch Flights() optimization; the skipMultiExec
+// arm of that path needs its own coverage.
 func TestClientSideCachingStaticClientTTLDoMultiCache_CustomCacheStore(t *testing.T) {
 	defer ShouldNotLeak(SetupLeakDetection())
 	p, mock, cancel, _ := setup(t, ClientOption{
 		NewCacheStoreFn: func(option CacheStoreOption) CacheStore {
-			return NewSimpleCacheAdapter(&simple{store: map[string]ValkeyMessage{}})
+			return unbatchedStore{NewSimpleCacheAdapter(&simple{store: map[string]ValkeyMessage{}})}
 		},
 	})
 	defer cancel()
@@ -7752,6 +7766,184 @@ func TestClientSideCachingStaticClientTTLDoMultiCache_CustomCacheStore(t *testin
 		if v.string() != want {
 			t.Fatalf("at %d: expected %q got %q", i, want, v.string())
 		}
+	}
+}
+
+// expectDoMultiCache makes mock expect DoMultiCache to send GET of keys, each on the static-TTL stride-2
+// wire or on the standard stride-5 wire, and reply with the key followed by "v".
+func expectDoMultiCache(mock *valkeyMock, static bool, keys ...string) {
+	for _, key := range keys {
+		if static {
+			mock.Expect("CLIENT", "CACHING", "YES").Expect("GET", key)
+		} else {
+			mock.Expect("CLIENT", "CACHING", "YES").Expect("MULTI").Expect("PTTL", key).Expect("GET", key).Expect("EXEC")
+		}
+	}
+	for _, key := range keys {
+		if static {
+			mock.Expect().ReplyString("OK").ReplyString(key + "v")
+		} else {
+			mock.Expect().ReplyString("OK").ReplyString("OK").ReplyString("QUEUED").ReplyString("QUEUED").
+				Reply(slicemsg('*', []ValkeyMessage{{typ: ':', intlen: 10000}, strmsg('$', key+"v")}))
+		}
+	}
+}
+
+// multiGets returns GET of keys, each on the static-TTL wire or on the standard wire.
+func multiGets(static bool, keys ...string) []CacheableTTL {
+	multi := make([]CacheableTTL, len(keys))
+	for i, key := range keys {
+		cmd := Cacheable(cmds.NewCompleted([]string{"GET", key}))
+		if static {
+			cmd = cmd.ToStaticTTL()
+		}
+		multi[i] = CT(cmd, 10*time.Second)
+	}
+	return multi
+}
+
+// doMultiCacheGets calls DoMultiCache with GET of keys and checks that every key gets its own value,
+// served from the client side cache if hit.
+func doMultiCacheGets(t *testing.T, p *pipe, static, hit bool, keys ...string) {
+	t.Helper()
+	doMultiCacheGetsWhere(t, p, static, func(string) bool { return hit }, keys...)
+}
+
+// doMultiCacheGetsWhere is doMultiCacheGets with a hit that depends on the key.
+func doMultiCacheGetsWhere(t *testing.T, p *pipe, static bool, hit func(key string) bool, keys ...string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for i, r := range p.DoMultiCache(ctx, multiGets(static, keys...)...).s {
+		v, err := r.ToMessage()
+		if err != nil || v.string() != keys[i]+"v" {
+			t.Fatalf("at %d: expected %q got %q %v", i, keys[i]+"v", v.string(), err)
+		}
+		if v.IsCacheHit() != hit(keys[i]) {
+			t.Fatalf("at %d: expected IsCacheHit %v got %v", i, hit(keys[i]), v.IsCacheHit())
+		}
+	}
+}
+
+// TestClientSideCachingDoMultiCacheBatchedCacheStore checks that DoMultiCache looks a batch up with one
+// Flights call, and not one Flight call per command, when the store is a BatchedCacheStore, on both wires.
+func TestClientSideCachingDoMultiCacheBatchedCacheStore(t *testing.T) {
+	for _, static := range []bool{false, true} {
+		name := "Standard"
+		if static {
+			name = "StaticTTL"
+		}
+		t.Run(name, func(t *testing.T) {
+			defer ShouldNotLeak(SetupLeakDetection())
+			var store *batchedStore
+			p, mock, cancel, _ := setup(t, ClientOption{NewCacheStoreFn: func(option CacheStoreOption) CacheStore {
+				store = &batchedStore{CacheStore: NewSimpleCacheAdapter(&simple{store: map[string]ValkeyMessage{}})}
+				return store
+			}})
+			defer cancel()
+			go expectDoMultiCache(mock, static, "a", "b")
+			doMultiCacheGets(t, p, static, false, "a", "b")
+			doMultiCacheGets(t, p, static, true, "a", "b")
+			if flights, flight := store.flights.Load(), store.flight.Load(); flights != 2 || flight != 0 {
+				t.Fatalf("expected 2 Flights and 0 Flight calls, got %d and %d", flights, flight)
+			}
+		})
+	}
+}
+
+// skippingStore is a BatchedCacheStore over another store whose Flights leaves the slot of the requests
+// that skip selects untouched, as a store that forgets a command.
+type skippingStore struct {
+	CacheStore
+	skip func(r FlightRequest) bool
+}
+
+func (s *skippingStore) Flights(now time.Time, reqs []FlightRequest, resps []FlightResponse) {
+	for i, r := range reqs {
+		if !s.skip(r) {
+			resps[i].Value, resps[i].Entry = s.CacheStore.Flight(r.Key, r.Cmd, r.TTL, now)
+		}
+	}
+}
+
+// scribblingStore is a BatchedCacheStore over another store whose Flights overwrites the keys of the requests that
+// it is lent, as a store that uses them as scratch space would.
+type scribblingStore struct{ CacheStore }
+
+func (s scribblingStore) Flights(now time.Time, reqs []FlightRequest, resps []FlightResponse) {
+	for i, r := range reqs {
+		resps[i].Value, resps[i].Entry = s.CacheStore.Flight(r.Key, r.Cmd, r.TTL, now)
+		reqs[i].Key = "scribbled"
+	}
+}
+
+// TestClientSideCachingDoMultiCacheBatchedCacheStoreResponses checks how DoMultiCache reads the responses
+// of Flights, on both wires: a slot that Flights leaves untouched is a cache miss, a command repeated in a
+// batch is sent once, the keys that Flights may overwrite in reqs are not used to build the commands that are
+// sent, and the buffers that Flights fills are cleared before the next batch uses them.
+func TestClientSideCachingDoMultiCacheBatchedCacheStoreResponses(t *testing.T) {
+	for _, static := range []bool{false, true} {
+		name := "Standard"
+		if static {
+			name = "StaticTTL"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Run("UntouchedSlotIsMiss", func(t *testing.T) {
+				defer ShouldNotLeak(SetupLeakDetection())
+				p, mock, cancel, _ := setup(t, ClientOption{NewCacheStoreFn: func(option CacheStoreOption) CacheStore {
+					return &skippingStore{CacheStore: newLRU(option), skip: func(r FlightRequest) bool { return r.Key == "b" }}
+				}})
+				defer cancel()
+				go func() {
+					expectDoMultiCache(mock, static, "a", "b", "c")
+					expectDoMultiCache(mock, static, "b") // the store never kept b, so b is asked again
+				}()
+				doMultiCacheGets(t, p, static, false, "a", "b", "c")
+				doMultiCacheGetsWhere(t, p, static, func(key string) bool { return key != "b" }, "a", "b", "c")
+			})
+			t.Run("RepeatedCommand", func(t *testing.T) {
+				defer ShouldNotLeak(SetupLeakDetection())
+				p, mock, cancel, _ := setup(t, ClientOption{NewCacheStoreFn: func(option CacheStoreOption) CacheStore {
+					return &batchedStore{CacheStore: newLRU(option)}
+				}})
+				defer cancel()
+				go expectDoMultiCache(mock, static, "a", "b") // a is sent once for its two occurrences
+				ctx, cancel2 := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel2()
+				for i, r := range p.DoMultiCache(ctx, multiGets(static, "a", "b", "a")...).s {
+					if v, err := r.ToMessage(); err != nil || v.string() != []string{"av", "bv", "av"}[i] {
+						t.Fatalf("at %d: unexpected response %q %v", i, v.string(), err)
+					}
+				}
+				doMultiCacheGets(t, p, static, true, "a", "b", "a")
+			})
+			t.Run("RequestKeysAreNotTrusted", func(t *testing.T) {
+				defer ShouldNotLeak(SetupLeakDetection())
+				p, mock, cancel, _ := setup(t, ClientOption{NewCacheStoreFn: func(option CacheStoreOption) CacheStore {
+					return scribblingStore{newLRU(option)}
+				}})
+				defer cancel()
+				// the PTTL of a miss on the standard wire must name the key of its command, not what Flights left in reqs
+				go expectDoMultiCache(mock, static, "a", "b")
+				doMultiCacheGets(t, p, static, false, "a", "b")
+				doMultiCacheGets(t, p, static, true, "a", "b")
+			})
+			t.Run("BuffersAreCleared", func(t *testing.T) {
+				defer ShouldNotLeak(SetupLeakDetection())
+				p, mock, cancel, _ := setup(t, ClientOption{NewCacheStoreFn: func(option CacheStoreOption) CacheStore {
+					// c and d are left untouched by Flights, so they are only misses if their slots start zeroed
+					return &skippingStore{CacheStore: newLRU(option), skip: func(r FlightRequest) bool { return r.Key == "c" || r.Key == "d" }}
+				}})
+				defer cancel()
+				go func() {
+					expectDoMultiCache(mock, static, "a", "b")
+					expectDoMultiCache(mock, static, "c", "d")
+				}()
+				doMultiCacheGets(t, p, static, false, "a", "b") // misses
+				doMultiCacheGets(t, p, static, true, "a", "b")  // hits, which fill the buffers that the next batch reuses
+				doMultiCacheGets(t, p, static, false, "c", "d") // of the same size, they must not see the hits of a and b
+			})
+		})
 	}
 }
 
