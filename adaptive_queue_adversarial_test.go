@@ -1052,3 +1052,71 @@ func TestPipeAdaptiveFullScaleCloseAndError(t *testing.T) {
 		p.Close()
 	})
 }
+
+// TestAdaptiveQueueColdThunderingHerd slams a fresh 1-chunk queue (factor=10)
+// with 256 concurrent producers exceeding maxCap (1,280 total commands > 1,024)
+// simultaneously under -race.
+func TestAdaptiveQueueColdThunderingHerd(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+
+	q := newAdaptiveQueue(10)
+	const producers = 256
+	const cmdsPerProducer = 5 // 1,280 total (> 1,024 maxCap)
+	const total = producers * cmdsPerProducer
+
+	start := make(chan struct{})
+	writerDone := make(chan struct{})
+	readerDone := make(chan struct{})
+
+	go func() {
+		defer close(writerDone)
+		for range total {
+			q.WaitForWrite()
+		}
+	}()
+
+	go func() {
+		defer close(readerDone)
+		okRes := ValkeyResult{val: strmsg('+', "OK")}
+		for drained := 0; drained < total; {
+			_, _, ch, _ := q.NextResultCh()
+			if ch == nil {
+				q.FinishResult()
+				runtime.Gosched()
+				continue
+			}
+			ch <- okRes
+			q.FinishResult()
+			drained++
+		}
+	}()
+
+	var wg sync.WaitGroup
+	wg.Add(producers)
+	for range producers {
+		go func() {
+			defer wg.Done()
+			<-start
+			for range cmdsPerProducer {
+				ch, err := q.PutOne(context.Background(), cmds.PingCmd)
+				if err != nil {
+					t.Errorf("PutOne failed: %v", err)
+					return
+				}
+				<-ch
+			}
+		}()
+	}
+
+	close(start)
+	wg.Wait()
+	<-writerDone
+	<-readerDone
+
+	st := q.stats()
+	t.Logf("Cold 256p herd (1,280 cmds): grows=%d waits=%d peak=%d held=%d inflight=%d",
+		st.TotalGrows, st.TotalFullWaits, st.PeakInFlight, st.TotalChunksHeld, st.InFlight)
+	if st.InFlight != 0 {
+		t.Fatalf("leaked inflight=%d", st.InFlight)
+	}
+}

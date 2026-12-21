@@ -208,7 +208,11 @@ func TestAdaptiveQueue(t *testing.T) {
 	t.Run("SteadyConcurrencyDoesNotWalkAllChunks", func(t *testing.T) {
 		// Regression test for the N >= 2 chunk-leak bug: N concurrent callers
 		// looping across thousands of commands (> 3 full wraps of factor=10)
-		// must hold only O(ceil(N/16)) chunks, never all 64 chunks.
+		// must hold only O(ceil(N/32)) chunks, never all 32 chunks.
+		// Note: for N=1, because reader sends on ch before calling FinishResult(),
+		// the producer can wake up and enqueue slot 32 (next chunk) before reader
+		// completes FinishResult() on slot 31, briefly reaching peakInFlight=2 and
+		// holding 1 active + 1 spare chunk (total=2).
 		for _, tc := range []struct {
 			name            string
 			goroutines      int
@@ -216,7 +220,7 @@ func TestAdaptiveQueue(t *testing.T) {
 			maxTotalChunks  int
 			maxActiveChunks int
 		}{
-			{name: "N=1", goroutines: 1, cmdsPerWorker: 2500, maxTotalChunks: 1, maxActiveChunks: 1},
+			{name: "N=1", goroutines: 1, cmdsPerWorker: 2500, maxTotalChunks: 2, maxActiveChunks: 1},
 			{name: "N=2", goroutines: 2, cmdsPerWorker: 1500, maxTotalChunks: 2, maxActiveChunks: 2},
 			{name: "N=4", goroutines: 4, cmdsPerWorker: 1000, maxTotalChunks: 2, maxActiveChunks: 2},
 			{name: "N=16", goroutines: 16, cmdsPerWorker: 400, maxTotalChunks: 3, maxActiveChunks: 3},
@@ -991,265 +995,382 @@ func TestAdaptiveQueue(t *testing.T) {
 	})
 }
 
-// BenchmarkAdaptiveQueueVsRingMemoryAndGC measures live heap, heap objects,
-// and forced GC duration across single-instance, small-cluster, and
-// large-cluster connection counts (4, 6, 20, 100, and 200 connections).
-// Implemented as a benchmark so normal `go test -race` runs stay fast and bounded.
-func BenchmarkAdaptiveQueueVsRingMemoryAndGC(b *testing.B) {
-	type scenario struct {
-		name      string
-		conns     int
-		burstConn int // how many connections experience a hot-shard burst
-		burstSize int // peak in-flight commands on hot-shard connections
-	}
-	scenarios := []scenario{
-		{name: "idle_4_conns_single_instance", conns: 4, burstConn: 0, burstSize: 0},
-		{name: "idle_6_conns_small_cluster", conns: 6, burstConn: 0, burstSize: 0},
-		{name: "idle_20_conns_medium_cluster", conns: 20, burstConn: 0, burstSize: 0},
-		{name: "idle_100_conns", conns: 100, burstConn: 0, burstSize: 0},
-		{name: "idle_200_conns", conns: 200, burstConn: 0, burstSize: 0},
-		{name: "low_qps_200_conns_depth4", conns: 200, burstConn: 200, burstSize: 4},
-		{name: "hot_shard_200_conns_4hot_depth256", conns: 200, burstConn: 4, burstSize: 256},
-		{name: "heavy_all_200_conns_depth256", conns: 200, burstConn: 200, burstSize: 256},
-		{name: "max_burst_200_conns_depth1024", conns: 200, burstConn: 200, burstSize: 1024},
-	}
+// TestAdaptiveQueueHighLimits exercises scaling past the default 1,024-slot
+// capacity (factor=10): full-capacity 16,384-slot burst + shrink and 10x
+// over-saturation context cancellation.
+func TestAdaptiveQueueHighLimits(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
 
-	measure := func(b *testing.B, label string, build func() []queue, sc scenario) (heapMiB float64, liveObjs uint64, gcUs float64) {
-		runtime.GC()
-		runtime.GC()
-		var before runtime.MemStats
-		runtime.ReadMemStats(&before)
+	t.Run("BurstAndShrinkAt16384", func(t *testing.T) {
+		var now atomic.Int64
+		now.Store(1_000_000_000)
+		q := newAdaptiveQueueWithOptions(14, 5*time.Second, now.Load) // maxCap = 16384
 
-		qs := build()
-		// Exercise burst depth on burstConn connections, then drain
-		for c := range min(sc.burstConn, len(qs)) {
-			q := qs[c]
-			for range sc.burstSize {
-				if _, err := q.PutOne(context.Background(), cmds.PingCmd); err != nil {
-					b.Fatalf("%s PutOne failed: %v", label, err)
-				}
+		const burst = 16384
+		wantChunks := burst / adaptiveChunkSize
+		t0 := time.Now()
+		for range burst {
+			if _, err := q.PutOne(context.Background(), cmds.PingCmd); err != nil {
+				t.Fatalf("PutOne failed: %v", err)
 			}
-			for range sc.burstSize {
+		}
+		growDur := time.Since(t0)
+
+		st := q.stats()
+		if st.TotalChunksHeld != wantChunks || st.PeakInFlight != burst {
+			t.Fatalf("expected %d chunks and peak 16384, got %+v", wantChunks, st)
+		}
+
+		for range burst {
+			q.NextWriteCmd()
+		}
+		for range burst {
+			q.NextResultCh()
+			q.FinishResult()
+		}
+
+		now.Add(int64(6 * time.Second))
+		t1 := time.Now()
+		_, _ = q.PutOne(context.Background(), cmds.PingCmd)
+		q.NextWriteCmd()
+		q.NextResultCh()
+		q.FinishResult()
+		shrinkDur := time.Since(t1)
+
+		st = q.stats()
+		if st.TotalChunksHeld != 1 || st.TotalShrinks != int64(wantChunks-1) {
+			t.Fatalf("expected shrink back to 1 chunk (%d freed), got %+v", wantChunks-1, st)
+		}
+		t.Logf("adaptive(14) 16384-slot cold grow=%v (%d chunks), full shrink=%v (%d chunks freed)", growDur, wantChunks, shrinkDur, wantChunks-1)
+	})
+
+	t.Run("OverSaturationContextCancellation", func(t *testing.T) {
+		// Push 10x capacity (10,240 concurrent goroutines) into a stalled
+		// 1,024-slot queue with 50ms caller timeout while server stalls 250ms.
+		const capScale = 10 // 1024 slots
+		const totalProducers = 10240
+		const stall = 250 * time.Millisecond
+		const timeout = 50 * time.Millisecond
+
+		q := newAdaptiveQueue(capScale)
+		for range 1 << capScale {
+			if _, err := q.PutOne(context.Background(), cmds.PingCmd); err != nil {
+				t.Fatalf("prefill failed: %v", err)
+			}
+		}
+
+		var cancelled, succeeded atomic.Int64
+		var maxElapsedNs atomic.Int64
+		var wg sync.WaitGroup
+		const extra = totalProducers - (1 << capScale) // 9216 waiters
+		wg.Add(extra)
+		for range extra {
+			go func() {
+				defer wg.Done()
+				ctx, cancel := context.WithTimeout(context.Background(), timeout)
+				defer cancel()
+				t0 := time.Now()
+				_, err := q.PutOne(ctx, cmds.PingCmd)
+				el := time.Since(t0).Nanoseconds()
+				for {
+					cur := maxElapsedNs.Load()
+					if el <= cur || maxElapsedNs.CompareAndSwap(cur, el) {
+						break
+					}
+				}
+				if err == context.DeadlineExceeded {
+					cancelled.Add(1)
+				} else if err == nil {
+					succeeded.Add(1)
+				}
+			}()
+		}
+
+		time.Sleep(stall)
+		for range 1 << capScale {
+			q.NextWriteCmd()
+		}
+		for range 1 << capScale {
+			q.NextResultCh()
+			q.FinishResult()
+		}
+		wg.Wait()
+
+		st := q.stats()
+		t.Logf("10x saturation (9216 waiters on full 1024 queue): cancelled=%d succeeded=%d maxCancelLatency=%v fullWaitersRemaining=%d",
+			cancelled.Load(), succeeded.Load(), time.Duration(maxElapsedNs.Load()).Round(time.Millisecond), q.fullWaitersCount.Load())
+		if cancelled.Load() != extra {
+			t.Fatalf("expected all %d excess waiters to cancel cleanly, got cancelled=%d succeeded=%d", extra, cancelled.Load(), succeeded.Load())
+		}
+		if q.fullWaitersCount.Load() != 0 {
+			t.Fatalf("leaked fullWaitersCount=%d", q.fullWaitersCount.Load())
+		}
+		if st.InFlight != 0 {
+			t.Fatalf("leaked inflight=%d", st.InFlight)
+		}
+	})
+}
+
+// TestAdaptiveQueueWorstCases exercises and documents the pathological
+// lifecycle workloads for adaptiveQueue:
+//  1. Shrink starvation when hovering in (chunkSize, maxCap/2] after a spike.
+//  2. Shrink starvation when a low-QPS connection hits >= chunkSize once per < shrinkIdle.
+//  3. Complete silence after a burst (no background goroutine -> no shrink until next cmd).
+//  4. Sawtooth burst/shrink/regrow churn just past shrinkIdle.
+//  5. Wave oscillation across maxCap/2 that overflows fastSpare/fastSpare2 into chunkMu.
+func TestAdaptiveQueueWorstCases(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+
+	cmd := cmds.PingCmd
+	ctx := context.Background()
+
+	// 1. Spike to 1,024, then hover at steady 64 in-flight for 10 virtual minutes.
+	// Active chunks track live depth (~3), but all excess burst chunks sit parked
+	// in q.spares indefinitely because realInflight (64) > adaptiveChunkSize (32)
+	// resets idleSinceNs = 0 on every completion.
+	t.Run("ShrinkStarvation_HoverAbove32InFlight", func(t *testing.T) {
+		var now atomic.Int64
+		now.Store(int64(time.Second))
+		q := newAdaptiveQueueWithOptions(10, 30*time.Second, now.Load) // maxCap=1024, 32 chunks
+
+		for range q.maxCap {
+			if _, err := q.PutOne(ctx, cmd); err != nil {
+				t.Fatalf("spike PutOne failed: %v", err)
+			}
+		}
+		for range q.maxCap {
+			q.NextWriteCmd()
+		}
+		for range q.maxCap - 64 {
+			q.NextResultCh()
+			q.FinishResult()
+		}
+
+		for range 6000 {
+			now.Add(int64(100 * time.Millisecond))
+			if _, err := q.PutOne(ctx, cmd); err != nil {
+				t.Fatalf("steady PutOne failed: %v", err)
+			}
+			q.NextWriteCmd()
+			q.NextResultCh()
+			q.FinishResult()
+		}
+
+		st := q.stats()
+		t.Logf("After 10m steady 64 in-flight post-1024-spike: active=%d spare=%d totalHeld=%d grows=%d shrinks=%d",
+			st.ActiveChunks, st.SpareChunks, st.TotalChunksHeld, st.TotalGrows, st.TotalShrinks)
+
+		if st.ActiveChunks > 4 {
+			t.Fatalf("expected ActiveChunks <= 4 at 64 in-flight, got %d", st.ActiveChunks)
+		}
+		if st.TotalShrinks != 0 {
+			t.Fatalf("expected 0 shrinks while hovering at 64 in-flight (>32), got %d", st.TotalShrinks)
+		}
+		if st.TotalChunksHeld < 30 {
+			t.Fatalf("expected burst chunks to remain parked in spares (>=30 held), got %d", st.TotalChunksHeld)
+		}
+
+		for range 64 {
+			q.NextResultCh()
+			q.FinishResult()
+		}
+	})
+
+	// 2. Timer starvation: mostly 4 in-flight, but one brief blip to 36 in-flight
+	// across a chunk boundary every 29s for 10 minutes resets idleSinceNs = 0
+	// before the 30s grace window expires, so zero spares are ever freed.
+	t.Run("ShrinkStarvation_Periodic29sBlipAt32", func(t *testing.T) {
+		var now atomic.Int64
+		now.Store(int64(time.Second))
+		q := newAdaptiveQueueWithOptions(10, 30*time.Second, now.Load)
+
+		for range q.maxCap {
+			_, _ = q.PutOne(ctx, cmd)
+		}
+		for range q.maxCap {
+			q.NextWriteCmd()
+		}
+		for range q.maxCap - 4 {
+			q.NextResultCh()
+			q.FinishResult()
+		}
+
+		for range 20 {
+			for range 28 {
+				now.Add(int64(time.Second))
+				_, _ = q.PutOne(ctx, cmd)
+				q.NextWriteCmd()
+				q.NextResultCh()
+				q.FinishResult()
+			}
+			for range 32 {
+				_, _ = q.PutOne(ctx, cmd)
 				q.NextWriteCmd()
 			}
-			for range sc.burstSize {
+			for range 32 {
+				_, _ = q.PutOne(ctx, cmd)
+				q.NextWriteCmd()
+				q.NextResultCh()
+				q.FinishResult()
+			}
+			for range 32 {
 				q.NextResultCh()
 				q.FinishResult()
 			}
 		}
 
-		runtime.GC()
-		runtime.GC()
-		var after runtime.MemStats
-		runtime.ReadMemStats(&after)
+		st := q.stats()
+		t.Logf("After 10m of 4 in-flight + 29s blip to 32: active=%d spare=%d totalHeld=%d shrinks=%d",
+			st.ActiveChunks, st.SpareChunks, st.TotalChunksHeld, st.TotalShrinks)
 
-		const gcRuns = 10
-		t0 := time.Now()
-		for range gcRuns {
-			runtime.GC()
+		if st.TotalShrinks != 0 {
+			t.Fatalf("expected 0 shrinks under 29s periodic blips, got %d", st.TotalShrinks)
 		}
-		gcUs = float64(time.Since(t0).Microseconds()) / float64(gcRuns)
+		if st.TotalChunksHeld < 30 {
+			t.Fatalf("expected burst chunks retained (>=30), got %d", st.TotalChunksHeld)
+		}
 
-		runtime.KeepAlive(qs)
-		var deltaBytes int64
-		if after.HeapAlloc > before.HeapAlloc {
-			deltaBytes = int64(after.HeapAlloc - before.HeapAlloc)
+		for range 4 {
+			q.NextResultCh()
+			q.FinishResult()
 		}
-		var deltaObjs uint64
-		if after.HeapObjects > before.HeapObjects {
-			deltaObjs = after.HeapObjects - before.HeapObjects
-		}
-		return float64(deltaBytes) / (1024 * 1024), deltaObjs, gcUs
-	}
+	})
 
-	for _, sc := range scenarios {
-		variants := []struct {
-			name  string
-			build func() []queue
-		}{
-			{"ring_10", func() []queue {
-				qs := make([]queue, sc.conns)
-				for i := range qs {
-					qs[i] = newRing(10)
-				}
-				return qs
-			}},
-			{"ring_8", func() []queue {
-				qs := make([]queue, sc.conns)
-				for i := range qs {
-					qs[i] = newRing(8)
-				}
-				return qs
-			}},
-			{"flowbuf_10", func() []queue {
-				qs := make([]queue, sc.conns)
-				for i := range qs {
-					qs[i] = newFlowBuffer(10)
-				}
-				return qs
-			}},
-			{"adaptive_10", func() []queue {
-				qs := make([]queue, sc.conns)
-				for i := range qs {
-					qs[i] = newAdaptiveQueue(10)
-				}
-				return qs
-			}},
+	// 3. Complete silence after a 1,024 burst: because there is no background
+	// timer goroutine, 1 hour of silence frees 0 chunks until the next command completes.
+	t.Run("ShrinkStarvation_CompleteSilenceAfterBurst", func(t *testing.T) {
+		var now atomic.Int64
+		now.Store(int64(time.Second))
+		q := newAdaptiveQueueWithOptions(10, 30*time.Second, now.Load)
+
+		for range q.maxCap {
+			_, _ = q.PutOne(ctx, cmd)
 		}
-		for _, v := range variants {
-			// Skip ring(8) for max_burst 1024 since ring(8) capacity is 256.
-			if v.name == "ring_8" && sc.burstSize > 256 {
-				continue
+		for range q.maxCap {
+			q.NextWriteCmd()
+		}
+		for range q.maxCap {
+			q.NextResultCh()
+			q.FinishResult()
+		}
+
+		now.Add(int64(time.Hour))
+		stSilent := q.stats()
+		t.Logf("After 1h total silence post-1024-burst: active=%d spare=%d totalHeld=%d shrinks=%d",
+			stSilent.ActiveChunks, stSilent.SpareChunks, stSilent.TotalChunksHeld, stSilent.TotalShrinks)
+
+		if stSilent.TotalShrinks != 0 || stSilent.TotalChunksHeld < 30 {
+			t.Fatalf("expected chunks retained during total silence, got held=%d shrinks=%d",
+				stSilent.TotalChunksHeld, stSilent.TotalShrinks)
+		}
+
+		_, _ = q.PutOne(ctx, cmd)
+		q.NextWriteCmd()
+		q.NextResultCh()
+		q.FinishResult()
+
+		stAfter := q.stats()
+		t.Logf("After 1 command wakes connection: active=%d spare=%d totalHeld=%d shrinks=%d",
+			stAfter.ActiveChunks, stAfter.SpareChunks, stAfter.TotalChunksHeld, stAfter.TotalShrinks)
+		if stAfter.TotalChunksHeld > 3 || stAfter.TotalShrinks == 0 {
+			t.Fatalf("expected shrink on next command, got held=%d shrinks=%d",
+				stAfter.TotalChunksHeld, stAfter.TotalShrinks)
+		}
+	})
+
+	// 4. Worst-case sawtooth: burst to 1,024, drain, wait 31s (just past shrinkIdle),
+	// trigger shrink, and immediately burst to 1,024 again for 10 cycles.
+	t.Run("Sawtooth_Full1024_RegrowEvery31s", func(t *testing.T) {
+		var now atomic.Int64
+		now.Store(int64(time.Second))
+		q := newAdaptiveQueueWithOptions(10, 30*time.Second, now.Load)
+
+		const cycles = 10
+		for range cycles {
+			for range q.maxCap {
+				if _, err := q.PutOne(ctx, cmd); err != nil {
+					t.Fatalf("PutOne failed: %v", err)
+				}
 			}
-			b.Run(fmt.Sprintf("%s/%s", sc.name, v.name), func(b *testing.B) {
-				var h, gc float64
-				var o uint64
-				for range b.N {
-					h, o, gc = measure(b, v.name, v.build, sc)
-				}
-				b.ReportMetric(h, "heap-MiB")
-				b.ReportMetric(float64(o), "heap-objs")
-				b.ReportMetric(gc, "gc-us")
-			})
+			for range q.maxCap {
+				q.NextWriteCmd()
+			}
+			for range q.maxCap {
+				q.NextResultCh()
+				q.FinishResult()
+			}
+			now.Add(int64(31 * time.Second))
+			_, _ = q.PutOne(ctx, cmd)
+			q.NextWriteCmd()
+			q.NextResultCh()
+			q.FinishResult()
 		}
-	}
-}
 
-// BenchmarkQueueThroughput compares ring(10), ring(8), flowBuffer(10), and
-// adaptiveQueue(10) across sequential (1 producer) and pipelined concurrent
-// workloads (4, 16, 64, 256 concurrent producers).
-func BenchmarkQueueThroughput(b *testing.B) {
-	producersList := []int{1, 4, 16, 64, 256}
-	impls := []struct {
-		name string
-		make func() queue
-	}{
-		{"ring_10", func() queue { return newRing(10) }},
-		{"ring_8", func() queue { return newRing(8) }},
-		{"flowbuf_10", func() queue { return newFlowBuffer(10) }},
-		{"adaptive_10", func() queue { return newAdaptiveQueue(10) }},
-	}
+		st := q.stats()
+		t.Logf("After %d full 1024 sawtooth cycles: grows=%d shrinks=%d held=%d inflight=%d",
+			cycles, st.TotalGrows, st.TotalShrinks, st.TotalChunksHeld, st.InFlight)
+		if st.InFlight != 0 {
+			t.Fatalf("leaked inflight=%d", st.InFlight)
+		}
+		if st.TotalGrows < cycles*29 || st.TotalShrinks < cycles*29 {
+			t.Fatalf("expected ~%d grows and shrinks, got grows=%d shrinks=%d",
+				cycles*31, st.TotalGrows, st.TotalShrinks)
+		}
+	})
 
-	for _, impl := range impls {
-		for _, numProducers := range producersList {
-			b.Run(fmt.Sprintf("%s/producers_%d", impl.name, numProducers), func(b *testing.B) {
-				q := impl.make()
-				stop := make(chan struct{})
-				writerDone := make(chan struct{})
-				readerDone := make(chan struct{})
+	// 5. Half-cap wave oscillation: 160-command bursts oscillating inflight between
+	// 384 and 544 (crossing maxCap/2 = 512 every wave), overflowing fastSpare +
+	// fastSpare2 into chunkMu/spares and immediately reusing them under concurrency.
+	t.Run("WaveOscillationAroundHalfCap_ChunkMuSpill", func(t *testing.T) {
+		q := newAdaptiveQueue(10) // maxCap=1024, maxCap/2=512
+		const baseDepth = 384
+		const waveSize = 160
+		const waves = 40
 
-				// Simulated _backgroundWrite: drain written commands in batches
+		for range baseDepth {
+			if _, err := q.PutOne(ctx, cmd); err != nil {
+				t.Fatalf("base PutOne failed: %v", err)
+			}
+			q.NextWriteCmd()
+		}
+
+		for w := range waves {
+			var wg sync.WaitGroup
+			wg.Add(waveSize)
+			for range waveSize {
 				go func() {
-					defer close(writerDone)
-					for {
-						if _, _, ch := q.NextWriteCmd(); ch != nil {
-							continue
-						}
-						select {
-						case <-stop:
-							return
-						default:
-							runtime.Gosched()
-						}
+					defer wg.Done()
+					if _, err := q.PutOne(ctx, cmd); err != nil {
+						t.Errorf("wave %d PutOne failed: %v", w, err)
 					}
 				}()
-
-				// Simulated _backgroundRead: fulfill replies in FIFO order
-				okRes := NewResult(strmsg('+', "OK"), nil)
-				go func() {
-					defer close(readerDone)
-					for {
-						if _, _, ch, _ := q.NextResultCh(); ch != nil {
-							ch <- okRes
-							q.FinishResult()
-							continue
-						}
-						q.FinishResult()
-						select {
-						case <-stop:
-							return
-						default:
-							runtime.Gosched()
-						}
-					}
-				}()
-
-				cmd := cmds.PingCmd
-				ctx := context.Background()
-
-				b.ReportAllocs()
-				b.ResetTimer()
-				if numProducers == 1 {
-					for range b.N {
-						ch, err := q.PutOne(ctx, cmd)
-						if err != nil {
-							b.Fatal(err)
-						}
-						<-ch
-					}
-				} else {
-					var remaining atomic.Int64
-					remaining.Store(int64(b.N))
-					var wg sync.WaitGroup
-					wg.Add(numProducers)
-					for range numProducers {
-						go func() {
-							defer wg.Done()
-							for remaining.Add(-1) >= 0 {
-								ch, err := q.PutOne(ctx, cmd)
-								if err != nil {
-									return
-								}
-								<-ch
-							}
-						}()
-					}
-					wg.Wait()
-				}
-				b.StopTimer()
-				close(stop)
-				<-writerDone
-				<-readerDone
-			})
+			}
+			wg.Wait()
+			for range waveSize {
+				q.NextWriteCmd()
+			}
+			for range waveSize {
+				q.NextResultCh()
+				q.FinishResult()
+			}
 		}
-	}
-}
 
-// BenchmarkQueueSingleThreadPutDrain measures raw queue overhead without
-// goroutine wakeup scheduling noise (put N commands, write-drain N, read-drain N).
-func BenchmarkQueueSingleThreadPutDrain(b *testing.B) {
-	depths := []int{1, 16, 64, 256}
-	impls := []struct {
-		name string
-		make func() queue
-	}{
-		{"ring_10", func() queue { return newRing(10) }},
-		{"flowbuf_10", func() queue { return newFlowBuffer(10) }},
-		{"adaptive_10", func() queue { return newAdaptiveQueue(10) }},
-	}
-
-	cmd := cmds.PingCmd
-	ctx := context.Background()
-
-	for _, impl := range impls {
-		for _, depth := range depths {
-			b.Run(fmt.Sprintf("%s/batch_%d", impl.name, depth), func(b *testing.B) {
-				q := impl.make()
-				b.ReportAllocs()
-				b.ResetTimer()
-				for range b.N {
-					for range depth {
-						_, _ = q.PutOne(ctx, cmd)
-					}
-					for range depth {
-						q.NextWriteCmd()
-					}
-					for range depth {
-						q.NextResultCh()
-						q.FinishResult()
-					}
-				}
-			})
+		for range baseDepth {
+			q.NextResultCh()
+			q.FinishResult()
 		}
-	}
+
+		st := q.stats()
+		t.Logf("After %d waves (384<->544): active=%d spare=%d totalHeld=%d grows=%d waits=%d peak=%d",
+			waves, st.ActiveChunks, st.SpareChunks, st.TotalChunksHeld, st.TotalGrows, st.TotalFullWaits, st.PeakInFlight)
+		if st.InFlight != 0 {
+			t.Fatalf("leaked inflight=%d", st.InFlight)
+		}
+		if st.TotalFullWaits != 0 {
+			t.Fatalf("expected 0 false full waits at <=544/1024, got %d", st.TotalFullWaits)
+		}
+		if st.TotalGrows > 32 {
+			t.Fatalf("unexpected chunk leak/re-allocation during half-cap waves: grows=%d", st.TotalGrows)
+		}
+	})
 }
