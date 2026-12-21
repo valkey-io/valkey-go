@@ -1,10 +1,13 @@
+# VALKEY_VERSION picks the Valkey line (default 8.0) for the valkey, valkeylock, sentinel,
+# cluster and clusteradapter services, for example VALKEY_VERSION=9.2 docker compose up -d.
+# CI's valkey-versions job runs the integration tests on every line from 7.2 to 9.2.
 services:
   valkey:
-    image: valkey/valkey:8.0-alpine
+    image: valkey/valkey:${VALKEY_VERSION:-8.0}-alpine
     ports:
       - "6379:6379"
   valkeylock:
-    image: valkey/valkey:8.0-alpine
+    image: valkey/valkey:${VALKEY_VERSION:-8.0}-alpine
     ports:
       - "6376:6379"
   redis5:
@@ -48,7 +51,7 @@ services:
     ports:
       - "6381:6379"
   sentinel:
-    image: valkey/valkey:8.0-alpine
+    image: valkey/valkey:${VALKEY_VERSION:-8.0}-alpine
     entrypoint:
       - /bin/sh
       - -c
@@ -72,7 +75,7 @@ services:
       - "6385:6385"
       - "26355:26379"
   cluster:
-    image: valkey/valkey:8.0-alpine
+    image: valkey/valkey:${VALKEY_VERSION:-8.0}-alpine
     entrypoint:
       - /bin/sh
       - -c
@@ -117,7 +120,7 @@ services:
       - "7008:7008"
       - "7009:7009"
   clusteradapter:
-    image: valkey/valkey:8.0-alpine
+    image: valkey/valkey:${VALKEY_VERSION:-8.0}-alpine
     entrypoint:
       - /bin/sh
       - -c
