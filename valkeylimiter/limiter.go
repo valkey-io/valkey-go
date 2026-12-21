@@ -160,7 +160,6 @@ func (l *rateLimiter) AllowAtMost(ctx context.Context, identifier string, n int6
 
 func (l *rateLimiter) Reset(ctx context.Context, identifier string, options ...RateLimitOption) error {
 	bufs := rateBuffersPool.Get(0, 128)
-	defer rateBuffersPool.Put(bufs)
 
 	_, _, _, alg := l.resolveOptions(options)
 	if alg == AlgorithmGCRA {
@@ -171,7 +170,11 @@ func (l *rateLimiter) Reset(ctx context.Context, identifier string, options ...R
 		bufs.keyBuf = append(bufs.keyBuf, keyDelimClose...)
 		key := valkey.BinaryString(bufs.keyBuf[offset:])
 
-		return l.client.Do(ctx, l.client.B().Del().Key(key).Build()).Error()
+		resp := l.client.Do(ctx, l.client.B().Del().Key(key).Build())
+		if resp.NonValkeyError() == nil { // an aborted cmd may still be queued in the pipe
+			rateBuffersPool.Put(bufs)
+		}
+		return resp.Error()
 	}
 
 	offset := len(bufs.keyBuf)
@@ -186,12 +189,15 @@ func (l *rateLimiter) Reset(ctx context.Context, identifier string, options ...R
 	bufs.keyBuf = append(bufs.keyBuf, ":ex"...)
 	expiresAtKey := valkey.BinaryString(bufs.keyBuf[offset:])
 
-	return l.client.Do(ctx, l.client.B().Del().Key(key, expiresAtKey).Build()).Error()
+	resp := l.client.Do(ctx, l.client.B().Del().Key(key, expiresAtKey).Build())
+	if resp.NonValkeyError() == nil { // an aborted cmd may still be queued in the pipe
+		rateBuffersPool.Put(bufs)
+	}
+	return resp.Error()
 }
 
 func (l *rateLimiter) allowAtMostFixedWindow(ctx context.Context, identifier string, n int64, limit int64, window time.Duration) (Result, error) {
 	bufs := rateBuffersPool.Get(0, 128)
-	defer rateBuffersPool.Put(bufs)
 
 	now := time.Now().UTC()
 
@@ -224,6 +230,9 @@ func (l *rateLimiter) allowAtMostFixedWindow(ctx context.Context, identifier str
 	arg4 := valkey.BinaryString(bufs.keyBuf[offset:])
 
 	resp := rateLimitAllowAtMostScript.Exec(ctx, l.client, []string{key, expiresAtKey}, []string{arg1, arg2, arg3, arg4})
+	if resp.NonValkeyError() == nil { // an aborted cmd may still be queued in the pipe
+		rateBuffersPool.Put(bufs)
+	}
 	if err := resp.Error(); err != nil {
 		return Result{}, err
 	}
@@ -282,7 +291,6 @@ func (l *rateLimiter) allowAtMostFixedWindow(ctx context.Context, identifier str
 
 func (l *rateLimiter) allowNFixedWindow(ctx context.Context, identifier string, n int64, limit int64, window time.Duration) (Result, error) {
 	bufs := rateBuffersPool.Get(0, 128)
-	defer rateBuffersPool.Put(bufs)
 
 	now := time.Now().UTC()
 
@@ -311,6 +319,9 @@ func (l *rateLimiter) allowNFixedWindow(ctx context.Context, identifier string, 
 	arg3 := valkey.BinaryString(bufs.keyBuf[offset:])
 
 	resp := rateLimitScript.Exec(ctx, l.client, []string{key, expiresAtKey}, []string{arg1, arg2, arg3})
+	if resp.NonValkeyError() == nil { // an aborted cmd may still be queued in the pipe
+		rateBuffersPool.Put(bufs)
+	}
 	if err := resp.Error(); err != nil {
 		return Result{}, err
 	}
@@ -366,7 +377,6 @@ func (l *rateLimiter) allowNFixedWindow(ctx context.Context, identifier string, 
 
 func (l *rateLimiter) allowNGCRA(ctx context.Context, identifier string, n int64, limit int64, window time.Duration, burst int64) (Result, error) {
 	bufs := rateBuffersPool.Get(0, 128)
-	defer rateBuffersPool.Put(bufs)
 
 	offset := len(bufs.keyBuf)
 	bufs.keyBuf = append(bufs.keyBuf, l.keyPrefix...)
@@ -392,6 +402,9 @@ func (l *rateLimiter) allowNGCRA(ctx context.Context, identifier string, n int64
 	argCost := valkey.BinaryString(bufs.keyBuf[offset:])
 
 	resp := gcraAllowNScript.Exec(ctx, l.client, []string{key}, []string{argBurst, argRate, argPeriod, argCost})
+	if resp.NonValkeyError() == nil { // an aborted cmd may still be queued in the pipe
+		rateBuffersPool.Put(bufs)
+	}
 	gcraRes, err := ParseGCRAResponse(resp)
 	if err != nil {
 		return Result{}, err
@@ -419,7 +432,6 @@ func (l *rateLimiter) allowNGCRA(ctx context.Context, identifier string, n int64
 
 func (l *rateLimiter) allowAtMostGCRA(ctx context.Context, identifier string, n int64, limit int64, window time.Duration, burst int64) (Result, error) {
 	bufs := rateBuffersPool.Get(0, 128)
-	defer rateBuffersPool.Put(bufs)
 
 	offset := len(bufs.keyBuf)
 	bufs.keyBuf = append(bufs.keyBuf, l.keyPrefix...)
@@ -445,6 +457,9 @@ func (l *rateLimiter) allowAtMostGCRA(ctx context.Context, identifier string, n 
 	argCost := valkey.BinaryString(bufs.keyBuf[offset:])
 
 	resp := gcraAllowAtMostScript.Exec(ctx, l.client, []string{key}, []string{argBurst, argRate, argPeriod, argCost})
+	if resp.NonValkeyError() == nil { // an aborted cmd may still be queued in the pipe
+		rateBuffersPool.Put(bufs)
+	}
 	gcraRes, err := ParseGCRAResponse(resp)
 	if err != nil {
 		return Result{}, err
