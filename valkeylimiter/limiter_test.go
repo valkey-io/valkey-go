@@ -1495,6 +1495,23 @@ func (c *blockWriteConn) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
+// cancelOnDoneContext cancels itself the first time Done is consulted.
+// pipe.Do first consults ctx.Done() in its abort select, after
+// queue.PutOne has enqueued the command (the default ring queue's PutOne
+// does not consult ctx), so this cancels deterministically after queueing
+// instead of racing a timer against pipe.Do's entry ctx.Err() check,
+// which would return context.Canceled without enqueueing the command.
+type cancelOnDoneContext struct {
+	context.Context
+	cancel context.CancelFunc
+	once   sync.Once
+}
+
+func (c *cancelOnDoneContext) Done() <-chan struct{} {
+	c.once.Do(c.cancel)
+	return c.Context.Done()
+}
+
 func TestRateLimiterCanceledContextPoolCorruption(t *testing.T) {
 	blocked := make(chan struct{})
 	release := make(chan struct{})
@@ -1569,21 +1586,33 @@ func TestRateLimiterCanceledContextPoolCorruption(t *testing.T) {
 	}()
 	<-blocked
 
-	// While _backgroundWrite is parked, queue cmd1 with a cancelable context.
-	// When ctx1 cancels, Allow returns and puts bufs back into rateBuffersPool
-	// before _backgroundWrite ever reads cmd1.Commands().
+	// While _backgroundWrite is parked, queue cmd1 and cancel it only after
+	// it is queued (see cancelOnDoneContext): Allow returns
+	// context.Canceled while cmd1 remains in the queue, still unwritten.
+	// Its key must survive intact until _backgroundWrite eventually
+	// serializes it; with the old pooled BinaryString aliasing, returning
+	// the buffer to the pool here let a later call overwrite the queued key.
 	ctx1, cancel1 := context.WithCancel(context.Background())
-	time.AfterFunc(10*time.Millisecond, cancel1)
-	_, err = limiter.Allow(ctx1, "user-1-alpha")
+	defer cancel1()
+	_, err = limiter.Allow(&cancelOnDoneContext{Context: ctx1, cancel: cancel1}, "user-1-alpha")
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 
-	// Reuse the exact same pooled buffer on the same goroutine while cmd1 is
-	// still sitting in p.queue, overwriting keyBuf with "user-2-omega".
+	// A second Allow with a same-length identifier, also cancelled after
+	// queueing, while cmd1 is still unwritten. Nothing in the current
+	// implementation shares mutable state between the two calls (keys are
+	// immutable strings), so cmd1's key cannot be overwritten. If pooled
+	// buffers are ever reintroduced, this only detects the aliasing when
+	// sync.Pool hands cmd1's released buffer to this call: running on the
+	// same goroutine makes that the usual outcome, but sync.Pool may drop
+	// the buffer (e.g. under -race or GC), in which case the regression
+	// could pass undetected.
 	ctx2, cancel2 := context.WithCancel(context.Background())
-	time.AfterFunc(10*time.Millisecond, cancel2)
-	_, _ = limiter.Allow(ctx2, "user-2-omega")
+	defer cancel2()
+	if _, err := limiter.Allow(&cancelOnDoneContext{Context: ctx2, cancel: cancel2}, "user-2-omega"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
 
 	// Unblock _backgroundWrite and flush all queued commands with a final Allow.
 	closeRelease()
