@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -1513,6 +1514,15 @@ func (c *cancelOnDoneContext) Done() <-chan struct{} {
 }
 
 func TestRateLimiterCanceledContextPoolCorruption(t *testing.T) {
+	// cancelOnDoneContext only guarantees cancellation after queueing with
+	// the default ring queue, whose PutOne does not consult ctx. The
+	// flowbuffer queue selects on ctx.Done() before inserting, so the
+	// cancelled command may never be queued and the scenario under test
+	// cannot be set up. The queue type is captured from the environment at
+	// package init, so it cannot be switched from inside the test.
+	if os.Getenv("RUEIDIS_QUEUE_TYPE") == "flowbuffer" {
+		t.Skip("cancellation-after-queueing scenario requires the ring queue")
+	}
 	blocked := make(chan struct{})
 	release := make(chan struct{})
 	var releaseOnce sync.Once
