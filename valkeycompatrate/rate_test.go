@@ -301,44 +301,26 @@ var _ = Describe("Valkeycompatrate", func() {
 		})
 
 		It("preserves fractional refill progress on partial AllowAtMost grants", func() {
-			limit := valkeycompatrate.Limit{
-				Rate:   1,
-				Period: time.Second,
-				Burst:  5,
-			}
-
-			// Leave 1 full token remaining (TAT = now + 4s, burst_offset = 5s).
-			res, err := limiter.AllowN(ctx, testID, limit, 4)
+			// 90 minutes of debt at 2/hour leaves 1.5 tokens at 1/hour.
+			res, err := limiter.AllowN(ctx, testID, valkeycompatrate.Limit{Rate: 2, Period: time.Hour, Burst: 3}, 3)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(res.Allowed).To(Equal(4))
-			Expect(res.Remaining).To(Equal(1))
+			Expect(res.Allowed).To(Equal(3))
 
-			// Wait 500ms so ~1.5 tokens are available.
-			time.Sleep(500 * time.Millisecond)
+			limit := valkeycompatrate.Limit{Rate: 1, Period: time.Hour, Burst: 3}
 
-			// Request 5 tokens: only 1 whole token can be granted, and the ~0.5
-			// fractional token must remain credited toward the next refill.
-			res, err = limiter.AllowAtMost(ctx, testID, limit, 5)
+			// Only 1 whole token is granted; the half token stays credited.
+			res, err = limiter.AllowAtMost(ctx, testID, limit, 3)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(res.Allowed).To(Equal(1))
 			Expect(res.Remaining).To(Equal(0))
 			Expect(res.RetryAfter).To(Equal(time.Duration(-1)))
-			Expect(res.ResetAfter).To(BeNumerically(">", 4*time.Second))
-			Expect(res.ResetAfter).To(BeNumerically("<", 4750*time.Millisecond))
+			Expect(res.ResetAfter).To(BeNumerically("~", 150*time.Minute, time.Minute))
 
-			// Immediately after, the next token should be ~500ms away, not a full 1s.
+			// The next token is half an interval away, not a full one.
 			res, err = limiter.Allow(ctx, testID, limit)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(res.Allowed).To(Equal(0))
-			Expect(res.RetryAfter).To(BeNumerically("<", 750*time.Millisecond))
-
-			// After another 650ms (~1.15s total), the preserved fractional credit
-			// must have crossed a full token.
-			time.Sleep(650 * time.Millisecond)
-			res, err = limiter.Allow(ctx, testID, limit)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(res.Allowed).To(Equal(1))
-			Expect(res.RetryAfter).To(Equal(time.Duration(-1)))
+			Expect(res.RetryAfter).To(BeNumerically("~", 30*time.Minute, time.Minute))
 		})
 
 		It("peeks without consumption when increment is zero in AllowAtMost", func() {
