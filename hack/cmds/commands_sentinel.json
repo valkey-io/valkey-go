@@ -34,5 +34,35 @@
       }
     ],
     "group": "sentinel"
+  },
+  "SENTINEL PRIMARY": {
+    "summary": "Returns the state of a primary instance.",
+    "complexity": "O(1)",
+    "arguments": [
+      {
+        "name": "primary",
+        "type": "string"
+      }
+    ],
+    "since": "8.0.0",
+    "group": "sentinel"
+  },
+  "SENTINEL PRIMARIES": {
+    "summary": "Returns a list of monitored primaries.",
+    "complexity": "O(N) where N is the number of primaries",
+    "since": "8.0.0",
+    "group": "sentinel"
+  },
+  "SENTINEL GET-PRIMARY-ADDR-BY-NAME": {
+    "summary": "Returns the port and address of a primary instance.",
+    "complexity": "O(1)",
+    "arguments": [
+      {
+        "name": "primary",
+        "type": "string"
+      }
+    ],
+    "since": "8.0.0",
+    "group": "sentinel"
   }
 }

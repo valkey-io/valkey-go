@@ -321,6 +321,11 @@ func (c Bgsave) Schedule() BgsaveSchedule {
 	return (BgsaveSchedule)(c)
 }
 
+func (c Bgsave) Cancel() BgsaveScheduleCancel {
+	c.cs.s = append(c.cs.s, "CANCEL")
+	return (BgsaveScheduleCancel)(c)
+}
+
 func (c Bgsave) Build() Completed {
 	c.cs.Build()
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
@@ -329,6 +334,13 @@ func (c Bgsave) Build() Completed {
 type BgsaveSchedule Incomplete
 
 func (c BgsaveSchedule) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type BgsaveScheduleCancel Incomplete
+
+func (c BgsaveScheduleCancel) Build() Completed {
 	c.cs.Build()
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
@@ -538,6 +550,145 @@ func (c CommandListFilterbyModuleName) Build() Completed {
 type CommandListFilterbyPatternPattern Incomplete
 
 func (c CommandListFilterbyPatternPattern) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type CommandlogGet Incomplete
+
+func (b Builder) CommandlogGet() (c CommandlogGet) {
+	c = CommandlogGet{cs: get(), ks: b.ks, cf: int16(readonly)}
+	c.cs.s = append(c.cs.s, "COMMANDLOG", "GET")
+	return c
+}
+
+func (c CommandlogGet) Count(count int64) CommandlogGetCount {
+	c.cs.s = append(c.cs.s, strconv.FormatInt(count, 10))
+	return (CommandlogGetCount)(c)
+}
+
+type CommandlogGetCount Incomplete
+
+func (c CommandlogGetCount) Slow() CommandlogGetTypeSlow {
+	c.cs.s = append(c.cs.s, "slow")
+	return (CommandlogGetTypeSlow)(c)
+}
+
+func (c CommandlogGetCount) LargeRequest() CommandlogGetTypeLargeRequest {
+	c.cs.s = append(c.cs.s, "large-request")
+	return (CommandlogGetTypeLargeRequest)(c)
+}
+
+func (c CommandlogGetCount) LargeReply() CommandlogGetTypeLargeReply {
+	c.cs.s = append(c.cs.s, "large-reply")
+	return (CommandlogGetTypeLargeReply)(c)
+}
+
+type CommandlogGetTypeLargeReply Incomplete
+
+func (c CommandlogGetTypeLargeReply) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type CommandlogGetTypeLargeRequest Incomplete
+
+func (c CommandlogGetTypeLargeRequest) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type CommandlogGetTypeSlow Incomplete
+
+func (c CommandlogGetTypeSlow) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type CommandlogLen Incomplete
+
+func (b Builder) CommandlogLen() (c CommandlogLen) {
+	c = CommandlogLen{cs: get(), ks: b.ks, cf: int16(readonly)}
+	c.cs.s = append(c.cs.s, "COMMANDLOG", "LEN")
+	return c
+}
+
+func (c CommandlogLen) Slow() CommandlogLenTypeSlow {
+	c.cs.s = append(c.cs.s, "slow")
+	return (CommandlogLenTypeSlow)(c)
+}
+
+func (c CommandlogLen) LargeRequest() CommandlogLenTypeLargeRequest {
+	c.cs.s = append(c.cs.s, "large-request")
+	return (CommandlogLenTypeLargeRequest)(c)
+}
+
+func (c CommandlogLen) LargeReply() CommandlogLenTypeLargeReply {
+	c.cs.s = append(c.cs.s, "large-reply")
+	return (CommandlogLenTypeLargeReply)(c)
+}
+
+type CommandlogLenTypeLargeReply Incomplete
+
+func (c CommandlogLenTypeLargeReply) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type CommandlogLenTypeLargeRequest Incomplete
+
+func (c CommandlogLenTypeLargeRequest) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type CommandlogLenTypeSlow Incomplete
+
+func (c CommandlogLenTypeSlow) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type CommandlogReset Incomplete
+
+func (b Builder) CommandlogReset() (c CommandlogReset) {
+	c = CommandlogReset{cs: get(), ks: b.ks}
+	c.cs.s = append(c.cs.s, "COMMANDLOG", "RESET")
+	return c
+}
+
+func (c CommandlogReset) Slow() CommandlogResetTypeSlow {
+	c.cs.s = append(c.cs.s, "slow")
+	return (CommandlogResetTypeSlow)(c)
+}
+
+func (c CommandlogReset) LargeRequest() CommandlogResetTypeLargeRequest {
+	c.cs.s = append(c.cs.s, "large-request")
+	return (CommandlogResetTypeLargeRequest)(c)
+}
+
+func (c CommandlogReset) LargeReply() CommandlogResetTypeLargeReply {
+	c.cs.s = append(c.cs.s, "large-reply")
+	return (CommandlogResetTypeLargeReply)(c)
+}
+
+type CommandlogResetTypeLargeReply Incomplete
+
+func (c CommandlogResetTypeLargeReply) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type CommandlogResetTypeLargeRequest Incomplete
+
+func (c CommandlogResetTypeLargeRequest) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type CommandlogResetTypeSlow Incomplete
+
+func (c CommandlogResetTypeSlow) Build() Completed {
 	c.cs.Build()
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }

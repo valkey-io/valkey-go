@@ -200,7 +200,8 @@
         "name": "schedule",
         "type": "enum",
         "enum": [
-          "SCHEDULE"
+          "SCHEDULE",
+          "CANCEL"
         ],
         "optional": true
       }
@@ -225,17 +226,24 @@
             "type": "integer"
           },
           {
-            "name": "end",
-            "type": "integer"
-          },
-          {
-            "name": "index_unit",
-            "type": "enum",
-            "enum": [
-              "BYTE",
-              "BIT"
-            ],
-            "optional": true
+            "name": "",
+            "type": "block",
+            "optional": true,
+            "block": [
+              {
+                "name": "end",
+                "type": "integer"
+              },
+              {
+                "name": "index_unit",
+                "type": "enum",
+                "enum": [
+                  "BYTE",
+                  "BIT"
+                ],
+                "optional": true
+              }
+            ]
           }
         ],
         "optional": true
@@ -669,6 +677,30 @@
     "since": "5.0.0",
     "group": "connection"
   },
+  "CLIENT IMPORT-SOURCE": {
+    "summary": "Marks this client as an import source when the server is in import mode.",
+    "complexity": "O(1)",
+    "arguments": [
+      {
+        "name": "enabled",
+        "type": "oneof",
+        "arguments": [
+          {
+            "name": "on",
+            "type": "pure-token",
+            "token": "ON"
+          },
+          {
+            "name": "off",
+            "type": "pure-token",
+            "token": "OFF"
+          }
+        ]
+      }
+    ],
+    "since": "8.1.0",
+    "group": "connection"
+  },
   "CLIENT INFO": {
     "summary": "Returns information about the current client connection.",
     "complexity": "O(1)",
@@ -685,10 +717,22 @@
         "optional": true
       },
       {
-        "command": "ID",
-        "name": "client-id",
-        "type": "integer",
-        "optional": true
+        "name": "",
+        "type": "block",
+        "optional": true,
+        "block": [
+          {
+            "command": "ID",
+            "name": "client-id",
+            "type": "integer"
+          },
+          {
+            "name": "client-id",
+            "type": "integer",
+            "optional": true,
+            "multiple": true
+          }
+        ]
       },
       {
         "command": "TYPE",
@@ -887,6 +931,7 @@
         "enum": [
           "NORMAL",
           "MASTER",
+          "PRIMARY",
           "REPLICA",
           "PUBSUB"
         ],
@@ -995,6 +1040,7 @@
         "enum": [
           "NORMAL",
           "MASTER",
+          "PRIMARY",
           "REPLICA",
           "PUBSUB"
         ],
@@ -1824,6 +1870,97 @@
     "summary": "Get array of Valkey command details",
     "complexity": "O(N) where N is the total number of Valkey commands",
     "since": "2.8.13",
+    "group": "server"
+  },
+  "COMMANDLOG GET": {
+    "summary": "Returns the specified type of command log entries.",
+    "complexity": "O(N) where N is the number of entries returned",
+    "arguments": [
+      {
+        "name": "count",
+        "type": "integer"
+      },
+      {
+        "name": "type",
+        "type": "oneof",
+        "arguments": [
+          {
+            "name": "slow",
+            "type": "pure-token",
+            "token": "slow"
+          },
+          {
+            "name": "large-request",
+            "type": "pure-token",
+            "token": "large-request"
+          },
+          {
+            "name": "large-reply",
+            "type": "pure-token",
+            "token": "large-reply"
+          }
+        ]
+      }
+    ],
+    "since": "8.1.0",
+    "group": "server"
+  },
+  "COMMANDLOG LEN": {
+    "summary": "Returns the length of the specified type of command log.",
+    "complexity": "O(1)",
+    "arguments": [
+      {
+        "name": "type",
+        "type": "oneof",
+        "arguments": [
+          {
+            "name": "slow",
+            "type": "pure-token",
+            "token": "slow"
+          },
+          {
+            "name": "large-request",
+            "type": "pure-token",
+            "token": "large-request"
+          },
+          {
+            "name": "large-reply",
+            "type": "pure-token",
+            "token": "large-reply"
+          }
+        ]
+      }
+    ],
+    "since": "8.1.0",
+    "group": "server"
+  },
+  "COMMANDLOG RESET": {
+    "summary": "Clears all entries from the specified type of command log.",
+    "complexity": "O(N) where N is the number of entries in the commandlog",
+    "arguments": [
+      {
+        "name": "type",
+        "type": "oneof",
+        "arguments": [
+          {
+            "name": "slow",
+            "type": "pure-token",
+            "token": "slow"
+          },
+          {
+            "name": "large-request",
+            "type": "pure-token",
+            "token": "large-request"
+          },
+          {
+            "name": "large-reply",
+            "type": "pure-token",
+            "token": "large-reply"
+          }
+        ]
+      }
+    ],
+    "since": "8.1.0",
     "group": "server"
   },
   "CONFIG GET": {

@@ -26,6 +26,7 @@ func server0(s Builder) {
 	s.AclWhoami().Build()
 	s.Bgrewriteaof().Build()
 	s.Bgsave().Schedule().Build()
+	s.Bgsave().Cancel().Build()
 	s.Bgsave().Build()
 	s.Command().Build()
 	s.CommandCount().Build()
@@ -41,6 +42,15 @@ func server0(s Builder) {
 	s.CommandList().FilterbyAclcatCategory("1").Build()
 	s.CommandList().FilterbyPatternPattern("1").Build()
 	s.CommandList().Build()
+	s.CommandlogGet().Count(1).Slow().Build()
+	s.CommandlogGet().Count(1).LargeRequest().Build()
+	s.CommandlogGet().Count(1).LargeReply().Build()
+	s.CommandlogLen().Slow().Build()
+	s.CommandlogLen().LargeRequest().Build()
+	s.CommandlogLen().LargeReply().Build()
+	s.CommandlogReset().Slow().Build()
+	s.CommandlogReset().LargeRequest().Build()
+	s.CommandlogReset().LargeReply().Build()
 	s.ConfigGet().Parameter("1").Parameter("1").Build()
 	s.ConfigResetstat().Build()
 	s.ConfigRewrite().Build()
@@ -95,6 +105,9 @@ func server0(s Builder) {
 	s.LatencyDoctor().Build()
 	s.LatencyGraph().Event("1").Build()
 	s.LatencyHelp().Build()
+}
+
+func server1(s Builder) {
 	s.LatencyHistogram().Command("1").Command("1").Build()
 	s.LatencyHistogram().Build()
 	s.LatencyHistory().Event("1").Build()
@@ -105,9 +118,6 @@ func server0(s Builder) {
 	s.Lolwut().Build()
 	s.MemoryDoctor().Build()
 	s.MemoryHelp().Build()
-}
-
-func server1(s Builder) {
 	s.MemoryMallocStats().Build()
 	s.MemoryPurge().Build()
 	s.MemoryStats().Build()

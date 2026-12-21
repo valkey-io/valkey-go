@@ -132,6 +132,38 @@ func (c ClientId) Build() Completed {
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
 
+type ClientImportSource Incomplete
+
+func (b Builder) ClientImportSource() (c ClientImportSource) {
+	c = ClientImportSource{cs: get(), ks: b.ks}
+	c.cs.s = append(c.cs.s, "CLIENT", "IMPORT-SOURCE")
+	return c
+}
+
+func (c ClientImportSource) On() ClientImportSourceEnabledOn {
+	c.cs.s = append(c.cs.s, "ON")
+	return (ClientImportSourceEnabledOn)(c)
+}
+
+func (c ClientImportSource) Off() ClientImportSourceEnabledOff {
+	c.cs.s = append(c.cs.s, "OFF")
+	return (ClientImportSourceEnabledOff)(c)
+}
+
+type ClientImportSourceEnabledOff Incomplete
+
+func (c ClientImportSourceEnabledOff) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type ClientImportSourceEnabledOn Incomplete
+
+func (c ClientImportSourceEnabledOn) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
 type ClientInfo Incomplete
 
 func (b Builder) ClientInfo() (c ClientInfo) {
@@ -602,6 +634,205 @@ func (c ClientKillCapa) Build() Completed {
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
 
+type ClientKillClientId Incomplete
+
+func (c ClientKillClientId) ClientId(clientId ...int64) ClientKillClientId {
+	for _, n := range clientId {
+		c.cs.s = append(c.cs.s, strconv.FormatInt(n, 10))
+	}
+	return c
+}
+
+func (c ClientKillClientId) TypeNormal() ClientKillTypeNormal {
+	c.cs.s = append(c.cs.s, "TYPE", "NORMAL")
+	return (ClientKillTypeNormal)(c)
+}
+
+func (c ClientKillClientId) TypeMaster() ClientKillTypeMaster {
+	c.cs.s = append(c.cs.s, "TYPE", "MASTER")
+	return (ClientKillTypeMaster)(c)
+}
+
+func (c ClientKillClientId) TypePrimary() ClientKillTypePrimary {
+	c.cs.s = append(c.cs.s, "TYPE", "PRIMARY")
+	return (ClientKillTypePrimary)(c)
+}
+
+func (c ClientKillClientId) TypeSlave() ClientKillTypeSlave {
+	c.cs.s = append(c.cs.s, "TYPE", "SLAVE")
+	return (ClientKillTypeSlave)(c)
+}
+
+func (c ClientKillClientId) TypeReplica() ClientKillTypeReplica {
+	c.cs.s = append(c.cs.s, "TYPE", "REPLICA")
+	return (ClientKillTypeReplica)(c)
+}
+
+func (c ClientKillClientId) TypePubsub() ClientKillTypePubsub {
+	c.cs.s = append(c.cs.s, "TYPE", "PUBSUB")
+	return (ClientKillTypePubsub)(c)
+}
+
+func (c ClientKillClientId) User(username string) ClientKillUser {
+	c.cs.s = append(c.cs.s, "USER", username)
+	return (ClientKillUser)(c)
+}
+
+func (c ClientKillClientId) Addr(ipPort string) ClientKillAddr {
+	c.cs.s = append(c.cs.s, "ADDR", ipPort)
+	return (ClientKillAddr)(c)
+}
+
+func (c ClientKillClientId) Laddr(ipPort string) ClientKillLaddr {
+	c.cs.s = append(c.cs.s, "LADDR", ipPort)
+	return (ClientKillLaddr)(c)
+}
+
+func (c ClientKillClientId) SkipmeYes() ClientKillSkipmeYes {
+	c.cs.s = append(c.cs.s, "SKIPME", "YES")
+	return (ClientKillSkipmeYes)(c)
+}
+
+func (c ClientKillClientId) SkipmeNo() ClientKillSkipmeNo {
+	c.cs.s = append(c.cs.s, "SKIPME", "NO")
+	return (ClientKillSkipmeNo)(c)
+}
+
+func (c ClientKillClientId) Maxage(maxage int64) ClientKillMaxage {
+	c.cs.s = append(c.cs.s, "MAXAGE", strconv.FormatInt(maxage, 10))
+	return (ClientKillMaxage)(c)
+}
+
+func (c ClientKillClientId) Name(name string) ClientKillName {
+	c.cs.s = append(c.cs.s, "NAME", name)
+	return (ClientKillName)(c)
+}
+
+func (c ClientKillClientId) Idle(idle int64) ClientKillIdle {
+	c.cs.s = append(c.cs.s, "IDLE", strconv.FormatInt(idle, 10))
+	return (ClientKillIdle)(c)
+}
+
+func (c ClientKillClientId) Flags(flags string) ClientKillFlags {
+	c.cs.s = append(c.cs.s, "FLAGS", flags)
+	return (ClientKillFlags)(c)
+}
+
+func (c ClientKillClientId) LibName(libName string) ClientKillLibName {
+	c.cs.s = append(c.cs.s, "LIB-NAME", libName)
+	return (ClientKillLibName)(c)
+}
+
+func (c ClientKillClientId) LibVer(libVer string) ClientKillLibVer {
+	c.cs.s = append(c.cs.s, "LIB-VER", libVer)
+	return (ClientKillLibVer)(c)
+}
+
+func (c ClientKillClientId) Db(db int64) ClientKillDb {
+	c.cs.s = append(c.cs.s, "DB", strconv.FormatInt(db, 10))
+	return (ClientKillDb)(c)
+}
+
+func (c ClientKillClientId) Capa(capa string) ClientKillCapa {
+	c.cs.s = append(c.cs.s, "CAPA", capa)
+	return (ClientKillCapa)(c)
+}
+
+func (c ClientKillClientId) Ip(ip string) ClientKillIp {
+	c.cs.s = append(c.cs.s, "IP", ip)
+	return (ClientKillIp)(c)
+}
+
+func (c ClientKillClientId) NotTypeNormal() ClientKillNotTypeNormal {
+	c.cs.s = append(c.cs.s, "NOT-TYPE", "NORMAL")
+	return (ClientKillNotTypeNormal)(c)
+}
+
+func (c ClientKillClientId) NotTypeMaster() ClientKillNotTypeMaster {
+	c.cs.s = append(c.cs.s, "NOT-TYPE", "MASTER")
+	return (ClientKillNotTypeMaster)(c)
+}
+
+func (c ClientKillClientId) NotTypePrimary() ClientKillNotTypePrimary {
+	c.cs.s = append(c.cs.s, "NOT-TYPE", "PRIMARY")
+	return (ClientKillNotTypePrimary)(c)
+}
+
+func (c ClientKillClientId) NotTypeSlave() ClientKillNotTypeSlave {
+	c.cs.s = append(c.cs.s, "NOT-TYPE", "SLAVE")
+	return (ClientKillNotTypeSlave)(c)
+}
+
+func (c ClientKillClientId) NotTypeReplica() ClientKillNotTypeReplica {
+	c.cs.s = append(c.cs.s, "NOT-TYPE", "REPLICA")
+	return (ClientKillNotTypeReplica)(c)
+}
+
+func (c ClientKillClientId) NotTypePubsub() ClientKillNotTypePubsub {
+	c.cs.s = append(c.cs.s, "NOT-TYPE", "PUBSUB")
+	return (ClientKillNotTypePubsub)(c)
+}
+
+func (c ClientKillClientId) NotId() ClientKillNotIdNotId {
+	c.cs.s = append(c.cs.s, "NOT-ID")
+	return (ClientKillNotIdNotId)(c)
+}
+
+func (c ClientKillClientId) NotUser(notUsername string) ClientKillNotUser {
+	c.cs.s = append(c.cs.s, "NOT-USER", notUsername)
+	return (ClientKillNotUser)(c)
+}
+
+func (c ClientKillClientId) NotAddr(notAddr string) ClientKillNotAddr {
+	c.cs.s = append(c.cs.s, "NOT-ADDR", notAddr)
+	return (ClientKillNotAddr)(c)
+}
+
+func (c ClientKillClientId) NotLaddr(notLaddr string) ClientKillNotLaddr {
+	c.cs.s = append(c.cs.s, "NOT-LADDR", notLaddr)
+	return (ClientKillNotLaddr)(c)
+}
+
+func (c ClientKillClientId) NotName(notName string) ClientKillNotName {
+	c.cs.s = append(c.cs.s, "NOT-NAME", notName)
+	return (ClientKillNotName)(c)
+}
+
+func (c ClientKillClientId) NotFlags(notFlags string) ClientKillNotFlags {
+	c.cs.s = append(c.cs.s, "NOT-FLAGS", notFlags)
+	return (ClientKillNotFlags)(c)
+}
+
+func (c ClientKillClientId) NotLibName(notLibName string) ClientKillNotLibName {
+	c.cs.s = append(c.cs.s, "NOT-LIB-NAME", notLibName)
+	return (ClientKillNotLibName)(c)
+}
+
+func (c ClientKillClientId) NotLibVer(notLibVer string) ClientKillNotLibVer {
+	c.cs.s = append(c.cs.s, "NOT-LIB-VER", notLibVer)
+	return (ClientKillNotLibVer)(c)
+}
+
+func (c ClientKillClientId) NotDb(notDb int64) ClientKillNotDb {
+	c.cs.s = append(c.cs.s, "NOT-DB", strconv.FormatInt(notDb, 10))
+	return (ClientKillNotDb)(c)
+}
+
+func (c ClientKillClientId) NotCapa(notCapa string) ClientKillNotCapa {
+	c.cs.s = append(c.cs.s, "NOT-CAPA", notCapa)
+	return (ClientKillNotCapa)(c)
+}
+
+func (c ClientKillClientId) NotIp(notIp string) ClientKillNotIp {
+	c.cs.s = append(c.cs.s, "NOT-IP", notIp)
+	return (ClientKillNotIp)(c)
+}
+
+func (c ClientKillClientId) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
 type ClientKillDb Incomplete
 
 func (c ClientKillDb) Capa(capa string) ClientKillCapa {
@@ -822,6 +1053,13 @@ func (c ClientKillFlags) Build() Completed {
 }
 
 type ClientKillId Incomplete
+
+func (c ClientKillId) ClientId(clientId ...int64) ClientKillClientId {
+	for _, n := range clientId {
+		c.cs.s = append(c.cs.s, strconv.FormatInt(n, 10))
+	}
+	return (ClientKillClientId)(c)
+}
 
 func (c ClientKillId) TypeNormal() ClientKillTypeNormal {
 	c.cs.s = append(c.cs.s, "TYPE", "NORMAL")
@@ -4210,6 +4448,11 @@ func (c ClientList) TypeMaster() ClientListTypeMaster {
 	return (ClientListTypeMaster)(c)
 }
 
+func (c ClientList) TypePrimary() ClientListTypePrimary {
+	c.cs.s = append(c.cs.s, "TYPE", "PRIMARY")
+	return (ClientListTypePrimary)(c)
+}
+
 func (c ClientList) TypeReplica() ClientListTypeReplica {
 	c.cs.s = append(c.cs.s, "TYPE", "REPLICA")
 	return (ClientListTypeReplica)(c)
@@ -4303,6 +4546,11 @@ func (c ClientList) NotTypeNormal() ClientListNotTypeNormal {
 func (c ClientList) NotTypeMaster() ClientListNotTypeMaster {
 	c.cs.s = append(c.cs.s, "NOT-TYPE", "MASTER")
 	return (ClientListNotTypeMaster)(c)
+}
+
+func (c ClientList) NotTypePrimary() ClientListNotTypePrimary {
+	c.cs.s = append(c.cs.s, "NOT-TYPE", "PRIMARY")
+	return (ClientListNotTypePrimary)(c)
 }
 
 func (c ClientList) NotTypeReplica() ClientListNotTypeReplica {
@@ -4447,6 +4695,11 @@ func (c ClientListAddr) NotTypeMaster() ClientListNotTypeMaster {
 	return (ClientListNotTypeMaster)(c)
 }
 
+func (c ClientListAddr) NotTypePrimary() ClientListNotTypePrimary {
+	c.cs.s = append(c.cs.s, "NOT-TYPE", "PRIMARY")
+	return (ClientListNotTypePrimary)(c)
+}
+
 func (c ClientListAddr) NotTypeReplica() ClientListNotTypeReplica {
 	c.cs.s = append(c.cs.s, "NOT-TYPE", "REPLICA")
 	return (ClientListNotTypeReplica)(c)
@@ -4532,6 +4785,11 @@ func (c ClientListCapa) NotTypeNormal() ClientListNotTypeNormal {
 func (c ClientListCapa) NotTypeMaster() ClientListNotTypeMaster {
 	c.cs.s = append(c.cs.s, "NOT-TYPE", "MASTER")
 	return (ClientListNotTypeMaster)(c)
+}
+
+func (c ClientListCapa) NotTypePrimary() ClientListNotTypePrimary {
+	c.cs.s = append(c.cs.s, "NOT-TYPE", "PRIMARY")
+	return (ClientListNotTypePrimary)(c)
 }
 
 func (c ClientListCapa) NotTypeReplica() ClientListNotTypeReplica {
@@ -4624,6 +4882,11 @@ func (c ClientListDb) NotTypeNormal() ClientListNotTypeNormal {
 func (c ClientListDb) NotTypeMaster() ClientListNotTypeMaster {
 	c.cs.s = append(c.cs.s, "NOT-TYPE", "MASTER")
 	return (ClientListNotTypeMaster)(c)
+}
+
+func (c ClientListDb) NotTypePrimary() ClientListNotTypePrimary {
+	c.cs.s = append(c.cs.s, "NOT-TYPE", "PRIMARY")
+	return (ClientListNotTypePrimary)(c)
 }
 
 func (c ClientListDb) NotTypeReplica() ClientListNotTypeReplica {
@@ -4731,6 +4994,11 @@ func (c ClientListFlags) NotTypeNormal() ClientListNotTypeNormal {
 func (c ClientListFlags) NotTypeMaster() ClientListNotTypeMaster {
 	c.cs.s = append(c.cs.s, "NOT-TYPE", "MASTER")
 	return (ClientListNotTypeMaster)(c)
+}
+
+func (c ClientListFlags) NotTypePrimary() ClientListNotTypePrimary {
+	c.cs.s = append(c.cs.s, "NOT-TYPE", "PRIMARY")
+	return (ClientListNotTypePrimary)(c)
 }
 
 func (c ClientListFlags) NotTypeReplica() ClientListNotTypeReplica {
@@ -4892,6 +5160,11 @@ func (c ClientListIdClientId) NotTypeMaster() ClientListNotTypeMaster {
 	return (ClientListNotTypeMaster)(c)
 }
 
+func (c ClientListIdClientId) NotTypePrimary() ClientListNotTypePrimary {
+	c.cs.s = append(c.cs.s, "NOT-TYPE", "PRIMARY")
+	return (ClientListNotTypePrimary)(c)
+}
+
 func (c ClientListIdClientId) NotTypeReplica() ClientListNotTypeReplica {
 	c.cs.s = append(c.cs.s, "NOT-TYPE", "REPLICA")
 	return (ClientListNotTypeReplica)(c)
@@ -5013,6 +5286,11 @@ func (c ClientListIdle) NotTypeMaster() ClientListNotTypeMaster {
 	return (ClientListNotTypeMaster)(c)
 }
 
+func (c ClientListIdle) NotTypePrimary() ClientListNotTypePrimary {
+	c.cs.s = append(c.cs.s, "NOT-TYPE", "PRIMARY")
+	return (ClientListNotTypePrimary)(c)
+}
+
 func (c ClientListIdle) NotTypeReplica() ClientListNotTypeReplica {
 	c.cs.s = append(c.cs.s, "NOT-TYPE", "REPLICA")
 	return (ClientListNotTypeReplica)(c)
@@ -5093,6 +5371,11 @@ func (c ClientListIp) NotTypeNormal() ClientListNotTypeNormal {
 func (c ClientListIp) NotTypeMaster() ClientListNotTypeMaster {
 	c.cs.s = append(c.cs.s, "NOT-TYPE", "MASTER")
 	return (ClientListNotTypeMaster)(c)
+}
+
+func (c ClientListIp) NotTypePrimary() ClientListNotTypePrimary {
+	c.cs.s = append(c.cs.s, "NOT-TYPE", "PRIMARY")
+	return (ClientListNotTypePrimary)(c)
 }
 
 func (c ClientListIp) NotTypeReplica() ClientListNotTypeReplica {
@@ -5232,6 +5515,11 @@ func (c ClientListLaddr) NotTypeMaster() ClientListNotTypeMaster {
 	return (ClientListNotTypeMaster)(c)
 }
 
+func (c ClientListLaddr) NotTypePrimary() ClientListNotTypePrimary {
+	c.cs.s = append(c.cs.s, "NOT-TYPE", "PRIMARY")
+	return (ClientListNotTypePrimary)(c)
+}
+
 func (c ClientListLaddr) NotTypeReplica() ClientListNotTypeReplica {
 	c.cs.s = append(c.cs.s, "NOT-TYPE", "REPLICA")
 	return (ClientListNotTypeReplica)(c)
@@ -5334,6 +5622,11 @@ func (c ClientListLibName) NotTypeMaster() ClientListNotTypeMaster {
 	return (ClientListNotTypeMaster)(c)
 }
 
+func (c ClientListLibName) NotTypePrimary() ClientListNotTypePrimary {
+	c.cs.s = append(c.cs.s, "NOT-TYPE", "PRIMARY")
+	return (ClientListNotTypePrimary)(c)
+}
+
 func (c ClientListLibName) NotTypeReplica() ClientListNotTypeReplica {
 	c.cs.s = append(c.cs.s, "NOT-TYPE", "REPLICA")
 	return (ClientListNotTypeReplica)(c)
@@ -5429,6 +5722,11 @@ func (c ClientListLibVer) NotTypeNormal() ClientListNotTypeNormal {
 func (c ClientListLibVer) NotTypeMaster() ClientListNotTypeMaster {
 	c.cs.s = append(c.cs.s, "NOT-TYPE", "MASTER")
 	return (ClientListNotTypeMaster)(c)
+}
+
+func (c ClientListLibVer) NotTypePrimary() ClientListNotTypePrimary {
+	c.cs.s = append(c.cs.s, "NOT-TYPE", "PRIMARY")
+	return (ClientListNotTypePrimary)(c)
 }
 
 func (c ClientListLibVer) NotTypeReplica() ClientListNotTypeReplica {
@@ -5553,6 +5851,11 @@ func (c ClientListMaxage) NotTypeMaster() ClientListNotTypeMaster {
 	return (ClientListNotTypeMaster)(c)
 }
 
+func (c ClientListMaxage) NotTypePrimary() ClientListNotTypePrimary {
+	c.cs.s = append(c.cs.s, "NOT-TYPE", "PRIMARY")
+	return (ClientListNotTypePrimary)(c)
+}
+
 func (c ClientListMaxage) NotTypeReplica() ClientListNotTypeReplica {
 	c.cs.s = append(c.cs.s, "NOT-TYPE", "REPLICA")
 	return (ClientListNotTypeReplica)(c)
@@ -5668,6 +5971,11 @@ func (c ClientListName) NotTypeNormal() ClientListNotTypeNormal {
 func (c ClientListName) NotTypeMaster() ClientListNotTypeMaster {
 	c.cs.s = append(c.cs.s, "NOT-TYPE", "MASTER")
 	return (ClientListNotTypeMaster)(c)
+}
+
+func (c ClientListName) NotTypePrimary() ClientListNotTypePrimary {
+	c.cs.s = append(c.cs.s, "NOT-TYPE", "PRIMARY")
+	return (ClientListNotTypePrimary)(c)
 }
 
 func (c ClientListName) NotTypeReplica() ClientListNotTypeReplica {
@@ -6180,6 +6488,68 @@ func (c ClientListNotTypeNormal) Build() Completed {
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
 
+type ClientListNotTypePrimary Incomplete
+
+func (c ClientListNotTypePrimary) NotId() ClientListNotIdNotId {
+	c.cs.s = append(c.cs.s, "NOT-ID")
+	return (ClientListNotIdNotId)(c)
+}
+
+func (c ClientListNotTypePrimary) NotUser(notUsername string) ClientListNotUser {
+	c.cs.s = append(c.cs.s, "NOT-USER", notUsername)
+	return (ClientListNotUser)(c)
+}
+
+func (c ClientListNotTypePrimary) NotAddr(notAddr string) ClientListNotAddr {
+	c.cs.s = append(c.cs.s, "NOT-ADDR", notAddr)
+	return (ClientListNotAddr)(c)
+}
+
+func (c ClientListNotTypePrimary) NotLaddr(notLaddr string) ClientListNotLaddr {
+	c.cs.s = append(c.cs.s, "NOT-LADDR", notLaddr)
+	return (ClientListNotLaddr)(c)
+}
+
+func (c ClientListNotTypePrimary) NotName(notName string) ClientListNotName {
+	c.cs.s = append(c.cs.s, "NOT-NAME", notName)
+	return (ClientListNotName)(c)
+}
+
+func (c ClientListNotTypePrimary) NotFlags(notFlags string) ClientListNotFlags {
+	c.cs.s = append(c.cs.s, "NOT-FLAGS", notFlags)
+	return (ClientListNotFlags)(c)
+}
+
+func (c ClientListNotTypePrimary) NotLibName(notLibName string) ClientListNotLibName {
+	c.cs.s = append(c.cs.s, "NOT-LIB-NAME", notLibName)
+	return (ClientListNotLibName)(c)
+}
+
+func (c ClientListNotTypePrimary) NotLibVer(notLibVer string) ClientListNotLibVer {
+	c.cs.s = append(c.cs.s, "NOT-LIB-VER", notLibVer)
+	return (ClientListNotLibVer)(c)
+}
+
+func (c ClientListNotTypePrimary) NotDb(notDb int64) ClientListNotDb {
+	c.cs.s = append(c.cs.s, "NOT-DB", strconv.FormatInt(notDb, 10))
+	return (ClientListNotDb)(c)
+}
+
+func (c ClientListNotTypePrimary) NotCapa(notCapa string) ClientListNotCapa {
+	c.cs.s = append(c.cs.s, "NOT-CAPA", notCapa)
+	return (ClientListNotCapa)(c)
+}
+
+func (c ClientListNotTypePrimary) NotIp(notIp string) ClientListNotIp {
+	c.cs.s = append(c.cs.s, "NOT-IP", notIp)
+	return (ClientListNotIp)(c)
+}
+
+func (c ClientListNotTypePrimary) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
 type ClientListNotTypePubsub Incomplete
 
 func (c ClientListNotTypePubsub) NotId() ClientListNotIdNotId {
@@ -6413,6 +6783,11 @@ func (c ClientListSkipmeNo) NotTypeMaster() ClientListNotTypeMaster {
 	return (ClientListNotTypeMaster)(c)
 }
 
+func (c ClientListSkipmeNo) NotTypePrimary() ClientListNotTypePrimary {
+	c.cs.s = append(c.cs.s, "NOT-TYPE", "PRIMARY")
+	return (ClientListNotTypePrimary)(c)
+}
+
 func (c ClientListSkipmeNo) NotTypeReplica() ClientListNotTypeReplica {
 	c.cs.s = append(c.cs.s, "NOT-TYPE", "REPLICA")
 	return (ClientListNotTypeReplica)(c)
@@ -6538,6 +6913,11 @@ func (c ClientListSkipmeYes) NotTypeNormal() ClientListNotTypeNormal {
 func (c ClientListSkipmeYes) NotTypeMaster() ClientListNotTypeMaster {
 	c.cs.s = append(c.cs.s, "NOT-TYPE", "MASTER")
 	return (ClientListNotTypeMaster)(c)
+}
+
+func (c ClientListSkipmeYes) NotTypePrimary() ClientListNotTypePrimary {
+	c.cs.s = append(c.cs.s, "NOT-TYPE", "PRIMARY")
+	return (ClientListNotTypePrimary)(c)
 }
 
 func (c ClientListSkipmeYes) NotTypeReplica() ClientListNotTypeReplica {
@@ -6697,6 +7077,11 @@ func (c ClientListTypeMaster) NotTypeMaster() ClientListNotTypeMaster {
 	return (ClientListNotTypeMaster)(c)
 }
 
+func (c ClientListTypeMaster) NotTypePrimary() ClientListNotTypePrimary {
+	c.cs.s = append(c.cs.s, "NOT-TYPE", "PRIMARY")
+	return (ClientListNotTypePrimary)(c)
+}
+
 func (c ClientListTypeMaster) NotTypeReplica() ClientListNotTypeReplica {
 	c.cs.s = append(c.cs.s, "NOT-TYPE", "REPLICA")
 	return (ClientListNotTypeReplica)(c)
@@ -6854,6 +7239,11 @@ func (c ClientListTypeNormal) NotTypeMaster() ClientListNotTypeMaster {
 	return (ClientListNotTypeMaster)(c)
 }
 
+func (c ClientListTypeNormal) NotTypePrimary() ClientListNotTypePrimary {
+	c.cs.s = append(c.cs.s, "NOT-TYPE", "PRIMARY")
+	return (ClientListNotTypePrimary)(c)
+}
+
 func (c ClientListTypeNormal) NotTypeReplica() ClientListNotTypeReplica {
 	c.cs.s = append(c.cs.s, "NOT-TYPE", "REPLICA")
 	return (ClientListNotTypeReplica)(c)
@@ -6920,6 +7310,168 @@ func (c ClientListTypeNormal) NotIp(notIp string) ClientListNotIp {
 }
 
 func (c ClientListTypeNormal) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type ClientListTypePrimary Incomplete
+
+func (c ClientListTypePrimary) Id() ClientListIdId {
+	c.cs.s = append(c.cs.s, "ID")
+	return (ClientListIdId)(c)
+}
+
+func (c ClientListTypePrimary) User(username string) ClientListUser {
+	c.cs.s = append(c.cs.s, "USER", username)
+	return (ClientListUser)(c)
+}
+
+func (c ClientListTypePrimary) Addr(ipPort string) ClientListAddr {
+	c.cs.s = append(c.cs.s, "ADDR", ipPort)
+	return (ClientListAddr)(c)
+}
+
+func (c ClientListTypePrimary) Laddr(ipPort string) ClientListLaddr {
+	c.cs.s = append(c.cs.s, "LADDR", ipPort)
+	return (ClientListLaddr)(c)
+}
+
+func (c ClientListTypePrimary) SkipmeYes() ClientListSkipmeYes {
+	c.cs.s = append(c.cs.s, "SKIPME", "YES")
+	return (ClientListSkipmeYes)(c)
+}
+
+func (c ClientListTypePrimary) SkipmeNo() ClientListSkipmeNo {
+	c.cs.s = append(c.cs.s, "SKIPME", "NO")
+	return (ClientListSkipmeNo)(c)
+}
+
+func (c ClientListTypePrimary) Maxage(maxage int64) ClientListMaxage {
+	c.cs.s = append(c.cs.s, "MAXAGE", strconv.FormatInt(maxage, 10))
+	return (ClientListMaxage)(c)
+}
+
+func (c ClientListTypePrimary) Name(name string) ClientListName {
+	c.cs.s = append(c.cs.s, "NAME", name)
+	return (ClientListName)(c)
+}
+
+func (c ClientListTypePrimary) Idle(idle int64) ClientListIdle {
+	c.cs.s = append(c.cs.s, "IDLE", strconv.FormatInt(idle, 10))
+	return (ClientListIdle)(c)
+}
+
+func (c ClientListTypePrimary) Flags(flags string) ClientListFlags {
+	c.cs.s = append(c.cs.s, "FLAGS", flags)
+	return (ClientListFlags)(c)
+}
+
+func (c ClientListTypePrimary) LibName(libName string) ClientListLibName {
+	c.cs.s = append(c.cs.s, "LIB-NAME", libName)
+	return (ClientListLibName)(c)
+}
+
+func (c ClientListTypePrimary) LibVer(libVer string) ClientListLibVer {
+	c.cs.s = append(c.cs.s, "LIB-VER", libVer)
+	return (ClientListLibVer)(c)
+}
+
+func (c ClientListTypePrimary) Db(db int64) ClientListDb {
+	c.cs.s = append(c.cs.s, "DB", strconv.FormatInt(db, 10))
+	return (ClientListDb)(c)
+}
+
+func (c ClientListTypePrimary) Capa(capa string) ClientListCapa {
+	c.cs.s = append(c.cs.s, "CAPA", capa)
+	return (ClientListCapa)(c)
+}
+
+func (c ClientListTypePrimary) Ip(ip string) ClientListIp {
+	c.cs.s = append(c.cs.s, "IP", ip)
+	return (ClientListIp)(c)
+}
+
+func (c ClientListTypePrimary) NotTypeNormal() ClientListNotTypeNormal {
+	c.cs.s = append(c.cs.s, "NOT-TYPE", "NORMAL")
+	return (ClientListNotTypeNormal)(c)
+}
+
+func (c ClientListTypePrimary) NotTypeMaster() ClientListNotTypeMaster {
+	c.cs.s = append(c.cs.s, "NOT-TYPE", "MASTER")
+	return (ClientListNotTypeMaster)(c)
+}
+
+func (c ClientListTypePrimary) NotTypePrimary() ClientListNotTypePrimary {
+	c.cs.s = append(c.cs.s, "NOT-TYPE", "PRIMARY")
+	return (ClientListNotTypePrimary)(c)
+}
+
+func (c ClientListTypePrimary) NotTypeReplica() ClientListNotTypeReplica {
+	c.cs.s = append(c.cs.s, "NOT-TYPE", "REPLICA")
+	return (ClientListNotTypeReplica)(c)
+}
+
+func (c ClientListTypePrimary) NotTypePubsub() ClientListNotTypePubsub {
+	c.cs.s = append(c.cs.s, "NOT-TYPE", "PUBSUB")
+	return (ClientListNotTypePubsub)(c)
+}
+
+func (c ClientListTypePrimary) NotId() ClientListNotIdNotId {
+	c.cs.s = append(c.cs.s, "NOT-ID")
+	return (ClientListNotIdNotId)(c)
+}
+
+func (c ClientListTypePrimary) NotUser(notUsername string) ClientListNotUser {
+	c.cs.s = append(c.cs.s, "NOT-USER", notUsername)
+	return (ClientListNotUser)(c)
+}
+
+func (c ClientListTypePrimary) NotAddr(notAddr string) ClientListNotAddr {
+	c.cs.s = append(c.cs.s, "NOT-ADDR", notAddr)
+	return (ClientListNotAddr)(c)
+}
+
+func (c ClientListTypePrimary) NotLaddr(notLaddr string) ClientListNotLaddr {
+	c.cs.s = append(c.cs.s, "NOT-LADDR", notLaddr)
+	return (ClientListNotLaddr)(c)
+}
+
+func (c ClientListTypePrimary) NotName(notName string) ClientListNotName {
+	c.cs.s = append(c.cs.s, "NOT-NAME", notName)
+	return (ClientListNotName)(c)
+}
+
+func (c ClientListTypePrimary) NotFlags(notFlags string) ClientListNotFlags {
+	c.cs.s = append(c.cs.s, "NOT-FLAGS", notFlags)
+	return (ClientListNotFlags)(c)
+}
+
+func (c ClientListTypePrimary) NotLibName(notLibName string) ClientListNotLibName {
+	c.cs.s = append(c.cs.s, "NOT-LIB-NAME", notLibName)
+	return (ClientListNotLibName)(c)
+}
+
+func (c ClientListTypePrimary) NotLibVer(notLibVer string) ClientListNotLibVer {
+	c.cs.s = append(c.cs.s, "NOT-LIB-VER", notLibVer)
+	return (ClientListNotLibVer)(c)
+}
+
+func (c ClientListTypePrimary) NotDb(notDb int64) ClientListNotDb {
+	c.cs.s = append(c.cs.s, "NOT-DB", strconv.FormatInt(notDb, 10))
+	return (ClientListNotDb)(c)
+}
+
+func (c ClientListTypePrimary) NotCapa(notCapa string) ClientListNotCapa {
+	c.cs.s = append(c.cs.s, "NOT-CAPA", notCapa)
+	return (ClientListNotCapa)(c)
+}
+
+func (c ClientListTypePrimary) NotIp(notIp string) ClientListNotIp {
+	c.cs.s = append(c.cs.s, "NOT-IP", notIp)
+	return (ClientListNotIp)(c)
+}
+
+func (c ClientListTypePrimary) Build() Completed {
 	c.cs.Build()
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
@@ -7009,6 +7561,11 @@ func (c ClientListTypePubsub) NotTypeNormal() ClientListNotTypeNormal {
 func (c ClientListTypePubsub) NotTypeMaster() ClientListNotTypeMaster {
 	c.cs.s = append(c.cs.s, "NOT-TYPE", "MASTER")
 	return (ClientListNotTypeMaster)(c)
+}
+
+func (c ClientListTypePubsub) NotTypePrimary() ClientListNotTypePrimary {
+	c.cs.s = append(c.cs.s, "NOT-TYPE", "PRIMARY")
+	return (ClientListNotTypePrimary)(c)
 }
 
 func (c ClientListTypePubsub) NotTypeReplica() ClientListNotTypeReplica {
@@ -7168,6 +7725,11 @@ func (c ClientListTypeReplica) NotTypeMaster() ClientListNotTypeMaster {
 	return (ClientListNotTypeMaster)(c)
 }
 
+func (c ClientListTypeReplica) NotTypePrimary() ClientListNotTypePrimary {
+	c.cs.s = append(c.cs.s, "NOT-TYPE", "PRIMARY")
+	return (ClientListNotTypePrimary)(c)
+}
+
 func (c ClientListTypeReplica) NotTypeReplica() ClientListNotTypeReplica {
 	c.cs.s = append(c.cs.s, "NOT-TYPE", "REPLICA")
 	return (ClientListNotTypeReplica)(c)
@@ -7313,6 +7875,11 @@ func (c ClientListUser) NotTypeNormal() ClientListNotTypeNormal {
 func (c ClientListUser) NotTypeMaster() ClientListNotTypeMaster {
 	c.cs.s = append(c.cs.s, "NOT-TYPE", "MASTER")
 	return (ClientListNotTypeMaster)(c)
+}
+
+func (c ClientListUser) NotTypePrimary() ClientListNotTypePrimary {
+	c.cs.s = append(c.cs.s, "NOT-TYPE", "PRIMARY")
+	return (ClientListNotTypePrimary)(c)
 }
 
 func (c ClientListUser) NotTypeReplica() ClientListNotTypeReplica {
