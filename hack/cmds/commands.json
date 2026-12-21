@@ -5301,6 +5301,394 @@
     "since": "2.8.9",
     "group": "hyperloglog"
   },
+  "PHDEL": {
+    "summary": "Deletes fields or the complete payload at a path in a path hash. Deletes the key if the last path was removed.",
+    "complexity": "O(L + F*U) when deleting specified fields, where L is the path length, F is the number of requested fields, and U is the payload field lookup cost. O(L + S) when deleting the complete payload, where S is the number of stored fields in the payload.",
+    "arguments": [
+      {
+        "name": "key",
+        "type": "key"
+      },
+      {
+        "name": "path",
+        "type": "string"
+      },
+      {
+        "name": "field",
+        "type": "string",
+        "optional": true,
+        "multiple": true
+      }
+    ],
+    "since": "9.2.0",
+    "group": "pathhash"
+  },
+  "PHGET": {
+    "summary": "Returns one or more fields from an exact path in a path hash.",
+    "complexity": "O(L + F*U).",
+    "arguments": [
+      {
+        "name": "key",
+        "type": "key"
+      },
+      {
+        "name": "path",
+        "type": "string"
+      },
+      {
+        "name": "field",
+        "type": "string",
+        "multiple": true
+      }
+    ],
+    "since": "9.2.0",
+    "group": "pathhash"
+  },
+  "PHGETALL": {
+    "summary": "Returns all field-value pairs at an exact path in a path hash.",
+    "complexity": "O(L + O).",
+    "arguments": [
+      {
+        "name": "key",
+        "type": "key"
+      },
+      {
+        "name": "path",
+        "type": "string"
+      }
+    ],
+    "since": "9.2.0",
+    "group": "pathhash"
+  },
+  "PHMGET": {
+    "summary": "Returns fields from multiple exact paths in a path hash.",
+    "complexity": "O(sum(L) + M*U), where M is the total number of fields across all path groups.",
+    "arguments": [
+      {
+        "name": "key",
+        "type": "key"
+      },
+      {
+        "name": "data",
+        "type": "block",
+        "multiple": true,
+        "block": [
+          {
+            "name": "path",
+            "type": "string"
+          },
+          {
+            "name": "fields",
+            "type": "enum",
+            "enum": [
+              "FIELDS"
+            ]
+          },
+          {
+            "name": "numfields",
+            "type": "integer"
+          },
+          {
+            "name": "field",
+            "type": "string",
+            "multiple": true
+          }
+        ]
+      }
+    ],
+    "since": "9.2.0",
+    "group": "pathhash"
+  },
+  "PHMSET": {
+    "summary": "Atomically sets fields across multiple paths in a path hash.",
+    "complexity": "O(sum(L) + M*U), where M is the total number of fields across all path groups.",
+    "arguments": [
+      {
+        "name": "key",
+        "type": "key"
+      },
+      {
+        "name": "data",
+        "type": "block",
+        "multiple": true,
+        "block": [
+          {
+            "name": "path",
+            "type": "string"
+          },
+          {
+            "name": "fields",
+            "type": "enum",
+            "enum": [
+              "FIELDS"
+            ]
+          },
+          {
+            "name": "numfields",
+            "type": "integer"
+          },
+          {
+            "name": [
+              "field",
+              "value"
+            ],
+            "type": [
+              "string",
+              "string"
+            ],
+            "multiple": true
+          }
+        ]
+      }
+    ],
+    "since": "9.2.0",
+    "group": "pathhash"
+  },
+  "PHPATHCOUNT": {
+    "summary": "Returns the number of paths in a path hash, optionally limited to a prefix.",
+    "complexity": "O(1) without PREFIX or with an empty prefix; otherwise O(L + N), where L is the prefix length and N is the total size of matching paths.",
+    "arguments": [
+      {
+        "name": "key",
+        "type": "key"
+      },
+      {
+        "command": "PREFIX",
+        "name": "prefix",
+        "type": "string",
+        "optional": true
+      }
+    ],
+    "since": "9.2.0",
+    "group": "pathhash"
+  },
+  "PHPATHDEL": {
+    "summary": "Deletes a path in a path hash, optionally including all paths with that byte prefix. Deletes the key if the last path was removed.",
+    "complexity": "O(L + S) when deleting an exact path, where L is the path length and S is the number of fields in its payload. O(L + sum(P_i + F_i)) with WITHSUBPATHS, where P_i is the length of each matched path and F_i is the number of fields in its payload.",
+    "arguments": [
+      {
+        "name": "key",
+        "type": "key"
+      },
+      {
+        "name": "path",
+        "type": "string"
+      },
+      {
+        "name": "withsubpaths",
+        "type": "pure-token",
+        "token": "WITHSUBPATHS",
+        "optional": true
+      }
+    ],
+    "since": "9.2.0",
+    "group": "pathhash"
+  },
+  "PHPATHEXISTS": {
+    "summary": "Tests whether an exact logical path exists in a path hash.",
+    "complexity": "O(L), where L is the path length.",
+    "arguments": [
+      {
+        "name": "key",
+        "type": "key"
+      },
+      {
+        "name": "path",
+        "type": "string"
+      }
+    ],
+    "since": "9.2.0",
+    "group": "pathhash"
+  },
+  "PHPATHSCAN": {
+    "summary": "Incrementally traverses paths in a path hash in lexicographic order.",
+    "complexity": "O(L + C + O) per call.",
+    "arguments": [
+      {
+        "name": "key",
+        "type": "key"
+      },
+      {
+        "name": "cursor",
+        "type": "string"
+      },
+      {
+        "command": "PREFIX",
+        "name": "prefix",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "command": "COUNT",
+        "name": "count",
+        "type": "integer",
+        "optional": true
+      }
+    ],
+    "since": "9.2.0",
+    "group": "pathhash"
+  },
+  "PHPREFIXES": {
+    "summary": "Returns stored ancestor prefixes of a query in a path hash, from longest to shortest.",
+    "complexity": "O(L + O).",
+    "arguments": [
+      {
+        "name": "key",
+        "type": "key"
+      },
+      {
+        "name": "query",
+        "type": "string"
+      },
+      {
+        "name": "lengths",
+        "type": "pure-token",
+        "token": "LENGTHS",
+        "optional": true
+      },
+      {
+        "name": "values",
+        "type": "oneof",
+        "optional": true,
+        "arguments": [
+          {
+            "name": "withvalues",
+            "type": "pure-token",
+            "token": "WITHVALUES"
+          },
+          {
+            "name": "fields",
+            "type": "block",
+            "arguments": [
+              {
+                "name": "fields",
+                "type": "enum",
+                "enum": [
+                  "FIELDS"
+                ]
+              },
+              {
+                "name": "numfields",
+                "type": "integer"
+              },
+              {
+                "name": "field",
+                "type": "string",
+                "multiple": true
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "command": "COUNT",
+        "name": "count",
+        "type": "integer",
+        "optional": true
+      },
+      {
+        "command": "MAXPATHLEN",
+        "name": "max-path-bytes",
+        "type": "integer",
+        "optional": true
+      },
+      {
+        "name": "excludeself",
+        "type": "pure-token",
+        "token": "EXCLUDESELF",
+        "optional": true
+      }
+    ],
+    "since": "9.2.0",
+    "group": "pathhash"
+  },
+  "PHSCAN": {
+    "summary": "Iterates over fields and values at an exact path in a path hash.",
+    "complexity": "O(L) for the path lookup plus the cost of HSCAN on its field map; COUNT is a work hint, not a hard result limit.",
+    "arguments": [
+      {
+        "name": "key",
+        "type": "key"
+      },
+      {
+        "name": "path",
+        "type": "string"
+      },
+      {
+        "name": "cursor",
+        "type": "unsigned integer"
+      },
+      {
+        "command": "MATCH",
+        "name": "pattern",
+        "type": "pattern",
+        "optional": true
+      },
+      {
+        "command": "COUNT",
+        "name": "count",
+        "type": "integer",
+        "optional": true
+      }
+    ],
+    "since": "9.2.0",
+    "group": "pathhash"
+  },
+  "PHSET": {
+    "summary": "Atomically sets one or more fields at a path in a path hash.",
+    "complexity": "O(L + F*U), where L is the path length, F is the number of fields, and U is the payload field lookup cost.",
+    "arguments": [
+      {
+        "name": "key",
+        "type": "key"
+      },
+      {
+        "name": "path",
+        "type": "string"
+      },
+      {
+        "name": "condition",
+        "type": "oneof",
+        "optional": true,
+        "arguments": [
+          {
+            "name": "fnx",
+            "type": "pure-token",
+            "token": "FNX"
+          },
+          {
+            "name": "fxx",
+            "type": "pure-token",
+            "token": "FXX"
+          }
+        ]
+      },
+      {
+        "name": "fields",
+        "type": "enum",
+        "enum": [
+          "FIELDS"
+        ]
+      },
+      {
+        "name": "numfields",
+        "type": "integer"
+      },
+      {
+        "name": [
+          "field",
+          "value"
+        ],
+        "type": [
+          "string",
+          "string"
+        ],
+        "multiple": true
+      }
+    ],
+    "since": "9.2.0",
+    "group": "pathhash"
+  },
   "PING": {
     "summary": "Ping the server",
     "arguments": [
