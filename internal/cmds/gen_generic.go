@@ -649,6 +649,11 @@ func (c Move) Key(key string) MoveKey {
 
 type MoveDb Incomplete
 
+func (c MoveDb) Replace() MoveReplace {
+	c.cs.s = append(c.cs.s, "REPLACE")
+	return (MoveReplace)(c)
+}
+
 func (c MoveDb) Build() Completed {
 	c.cs.Build()
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
@@ -659,6 +664,13 @@ type MoveKey Incomplete
 func (c MoveKey) Db(db int64) MoveDb {
 	c.cs.s = append(c.cs.s, strconv.FormatInt(db, 10))
 	return (MoveDb)(c)
+}
+
+type MoveReplace Incomplete
+
+func (c MoveReplace) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
 
 type ObjectEncoding Incomplete

@@ -41,6 +41,7 @@ func generic0(s Builder) {
 	s.Migrate().Host("1").Port(1).Key("1").DestinationDb(1).Timeout(1).Auth2("1", "1").Build()
 	s.Migrate().Host("1").Port(1).Key("1").DestinationDb(1).Timeout(1).Keys("1").Keys("1").Build()
 	s.Migrate().Host("1").Port(1).Key("1").DestinationDb(1).Timeout(1).Build()
+	s.Move().Key("1").Db(1).Replace().Build()
 	s.Move().Key("1").Db(1).Build()
 	s.ObjectEncoding().Key("1").Build()
 	s.ObjectFreq().Key("1").Build()
@@ -107,10 +108,10 @@ func generic0(s Builder) {
 	s.Sort().Key("1").Limit(1, 1).Build()
 	s.Sort().Key("1").Get().Get("1").Get("1").Build()
 	s.Sort().Key("1").Asc().Build()
-	s.Sort().Key("1").Desc().Build()
 }
 
 func generic1(s Builder) {
+	s.Sort().Key("1").Desc().Build()
 	s.Sort().Key("1").Alpha().Build()
 	s.Sort().Key("1").Store("1").Build()
 	s.Sort().Key("1").Build()

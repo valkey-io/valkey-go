@@ -546,6 +546,12 @@ func geo3(s Builder) {
 	s.Geosearch().Key("1").Frommember("1").NumVertices(1).Longitude(1).Latitude(1).Cache()
 	s.Geosearch().Key("1").Fromlonlat(1, 1).Byradius(1).M().Build()
 	s.Geosearch().Key("1").Fromlonlat(1, 1).Byradius(1).M().Cache()
+	s.Geosearch().Key("1").Byradius(1).M().Build()
+	s.Geosearch().Key("1").Byradius(1).M().Cache()
+	s.Geosearch().Key("1").Bybox(1).Height(1).M().Build()
+	s.Geosearch().Key("1").Bybox(1).Height(1).M().Cache()
+	s.Geosearch().Key("1").NumVertices(1).Longitude(1).Latitude(1).Build()
+	s.Geosearch().Key("1").NumVertices(1).Longitude(1).Latitude(1).Cache()
 	s.Geosearchstore().Destination("1").Source("1").Frommember("1").Fromlonlat(1, 1).Byradius(1).M().Bybox(1).Height(1).M().NumVertices(1).Longitude(1).Latitude(1).Longitude(1).Latitude(1).Asc().Count(1).Any().Storedist().Build()
 	s.Geosearchstore().Destination("1").Source("1").Frommember("1").Fromlonlat(1, 1).Byradius(1).M().Bybox(1).Height(1).M().NumVertices(1).Longitude(1).Latitude(1).Longitude(1).Latitude(1).Asc().Count(1).Any().Build()
 	s.Geosearchstore().Destination("1").Source("1").Frommember("1").Fromlonlat(1, 1).Byradius(1).M().Bybox(1).Height(1).M().NumVertices(1).Longitude(1).Latitude(1).Longitude(1).Latitude(1).Asc().Count(1).Storedist().Build()
@@ -607,16 +613,19 @@ func geo3(s Builder) {
 	s.Geosearchstore().Destination("1").Source("1").Frommember("1").Fromlonlat(1, 1).Byradius(1).Mi().Desc().Build()
 	s.Geosearchstore().Destination("1").Source("1").Frommember("1").Fromlonlat(1, 1).Byradius(1).Mi().Count(1).Build()
 	s.Geosearchstore().Destination("1").Source("1").Frommember("1").Fromlonlat(1, 1).Byradius(1).Mi().Storedist().Build()
-	s.Geosearchstore().Destination("1").Source("1").Frommember("1").Fromlonlat(1, 1).Byradius(1).Mi().Build()
-	s.Geosearchstore().Destination("1").Source("1").Frommember("1").Fromlonlat(1, 1).Bybox(1).Height(1).M().Build()
-	s.Geosearchstore().Destination("1").Source("1").Frommember("1").Fromlonlat(1, 1).NumVertices(1).Longitude(1).Latitude(1).Build()
 }
 
 func geo4(s Builder) {
+	s.Geosearchstore().Destination("1").Source("1").Frommember("1").Fromlonlat(1, 1).Byradius(1).Mi().Build()
+	s.Geosearchstore().Destination("1").Source("1").Frommember("1").Fromlonlat(1, 1).Bybox(1).Height(1).M().Build()
+	s.Geosearchstore().Destination("1").Source("1").Frommember("1").Fromlonlat(1, 1).NumVertices(1).Longitude(1).Latitude(1).Build()
 	s.Geosearchstore().Destination("1").Source("1").Frommember("1").Byradius(1).M().Build()
 	s.Geosearchstore().Destination("1").Source("1").Frommember("1").Bybox(1).Height(1).M().Build()
 	s.Geosearchstore().Destination("1").Source("1").Frommember("1").NumVertices(1).Longitude(1).Latitude(1).Build()
 	s.Geosearchstore().Destination("1").Source("1").Fromlonlat(1, 1).Byradius(1).M().Build()
+	s.Geosearchstore().Destination("1").Source("1").Byradius(1).M().Build()
+	s.Geosearchstore().Destination("1").Source("1").Bybox(1).Height(1).M().Build()
+	s.Geosearchstore().Destination("1").Source("1").NumVertices(1).Longitude(1).Latitude(1).Build()
 }
 
 func TestCommand_InitSlot_geo(t *testing.T) {
