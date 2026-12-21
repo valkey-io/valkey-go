@@ -131,6 +131,8 @@ func _newPipe(ctx context.Context, connFn func(context.Context) (net.Conn, error
 	}
 	if !nobg {
 		switch queueTypeFromEnv {
+		case queueTypeAdaptive:
+			p.queue = newAdaptiveQueue(option.RingScaleEachConn)
 		case queueTypeFlowBuffer:
 			p.queue = newFlowBuffer(option.RingScaleEachConn)
 		default:
