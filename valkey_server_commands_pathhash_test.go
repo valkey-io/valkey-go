@@ -10,8 +10,9 @@ import (
 
 // TestServerCommandsPathHash runs the Valkey 9.2 path hash (PH*) builders against a live server.
 // The standalone target defaults to the compatvalkey92 service of docker-compose.yml, and the
-// cluster target is read from VALKEY92_CLUSTER_ADDRS (comma separated). Both are skipped when
-// they are unreachable or do not support path hashes.
+// cluster target is read from VALKEY92_CLUSTER_ADDRS (comma separated). An unreachable target
+// fails the test, so a server that did not start is not hidden as a skip; a server without
+// path hashes is skipped.
 func TestServerCommandsPathHash(t *testing.T) {
 	if testing.Short() {
 		t.Skip()
@@ -33,7 +34,7 @@ func TestServerCommandsPathHash(t *testing.T) {
 func testPathHash(t *testing.T, addrs []string) {
 	client, err := NewClient(ClientOption{InitAddress: addrs})
 	if err != nil {
-		t.Skipf("valkey 9.2 is not reachable at %v: %v", addrs, err)
+		t.Fatalf("valkey 9.2 is not reachable at %v: %v", addrs, err)
 	}
 	defer client.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
