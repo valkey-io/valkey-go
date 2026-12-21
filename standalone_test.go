@@ -1240,3 +1240,117 @@ func TestStandaloneClientConnLifetime(t *testing.T) {
 		}
 	})
 }
+
+func TestStandaloneEnableRedirectKeylessAndNodes(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+
+	t.Run("Do SCAN follows REDIRECT", func(t *testing.T) {
+		replicaConn := &mockConn{
+			DialFn: func() error { return nil },
+			DoFn: func(cmd Completed) ValkeyResult {
+				return NewResult(strmsg('-', "REDIRECT primary-node:6379"), nil)
+			},
+			AddrFn: func() string { return "replica-node:6379" },
+		}
+		primaryConn := &mockConn{
+			DialFn: func() error { return nil },
+			DoFn: func(cmd Completed) ValkeyResult {
+				return NewResult(ValkeyMessage{typ: '*', array: &[]ValkeyMessage{strmsg('$', "0"), {typ: '*'}}[0], intlen: 2}, nil)
+			},
+			AddrFn: func() string { return "primary-node:6379" },
+		}
+		s, err := newStandaloneClient(&ClientOption{
+			InitAddress: []string{"replica-node:6379"},
+			Standalone:  StandaloneOption{EnableRedirect: true},
+		}, func(dst string, opt *ClientOption) conn {
+			if dst == "primary-node:6379" {
+				return primaryConn
+			}
+			return replicaConn
+		}, newRetryer(defaultRetryDelayFn))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		defer s.Close()
+
+		res, err := s.Do(context.Background(), s.B().Scan().Cursor(0).Build()).AsScanEntry()
+		if err != nil || res.Cursor != 0 || len(res.Elements) != 0 {
+			t.Fatalf("SCAN after REDIRECT = %+v, %v", res, err)
+		}
+		if s.primary.Load().conn.Addr() != "primary-node:6379" {
+			t.Fatalf("primary addr = %q, want primary-node:6379", s.primary.Load().conn.Addr())
+		}
+	})
+
+	t.Run("DoMulti FLUSHDB follows REDIRECT", func(t *testing.T) {
+		replicaConn := &mockConn{
+			DialFn: func() error { return nil },
+			DoMultiFn: func(multi ...Completed) *valkeyresults {
+				return &valkeyresults{s: []ValkeyResult{NewResult(strmsg('-', "REDIRECT primary-node:6379"), nil)}}
+			},
+			AddrFn: func() string { return "replica-node:6379" },
+		}
+		primaryConn := &mockConn{
+			DialFn: func() error { return nil },
+			DoMultiFn: func(multi ...Completed) *valkeyresults {
+				return &valkeyresults{s: []ValkeyResult{NewResult(strmsg('+', "OK"), nil)}}
+			},
+			AddrFn: func() string { return "primary-node:6379" },
+		}
+		s, err := newStandaloneClient(&ClientOption{
+			InitAddress: []string{"replica-node:6379"},
+			Standalone:  StandaloneOption{EnableRedirect: true},
+		}, func(dst string, opt *ClientOption) conn {
+			if dst == "primary-node:6379" {
+				return primaryConn
+			}
+			return replicaConn
+		}, newRetryer(defaultRetryDelayFn))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		defer s.Close()
+
+		resps := s.DoMulti(context.Background(), s.B().Flushdb().Build())
+		if len(resps) != 1 || resps[0].Error() != nil {
+			t.Fatalf("DoMulti FLUSHDB after REDIRECT = %v", resps)
+		}
+		if s.primary.Load().conn.Addr() != "primary-node:6379" {
+			t.Fatalf("primary addr = %q, want primary-node:6379", s.primary.Load().conn.Addr())
+		}
+	})
+
+	t.Run("Nodes returns raw client without following REDIRECT", func(t *testing.T) {
+		replicaConn := &mockConn{
+			DialFn: func() error { return nil },
+			DoFn: func(cmd Completed) ValkeyResult {
+				return NewResult(strmsg('-', "REDIRECT primary-node:6379"), nil)
+			},
+			AddrFn: func() string { return "replica-node:6379" },
+		}
+		s, err := newStandaloneClient(&ClientOption{
+			InitAddress:  []string{"replica-node:6379"},
+			Standalone:   StandaloneOption{EnableRedirect: true},
+			DisableRetry: true,
+		}, func(dst string, opt *ClientOption) conn {
+			return replicaConn
+		}, newRetryer(defaultRetryDelayFn))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		defer s.Close()
+
+		node := s.Nodes()["replica-node:6379"]
+		if node == nil {
+			t.Fatalf("expected node client for replica-node:6379")
+		}
+		err = node.Do(context.Background(), node.B().Scan().Cursor(0).Build()).Error()
+		re, ok := IsValkeyErr(err)
+		if !ok {
+			t.Fatalf("Nodes().Do SCAN = %v, want *ValkeyError REDIRECT", err)
+		}
+		if addr, isRedir := re.IsRedirect(); !isRedir || addr != "primary-node:6379" {
+			t.Fatalf("IsRedirect() = (%q, %v), want (primary-node:6379, true)", addr, isRedir)
+		}
+	})
+}

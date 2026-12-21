@@ -381,9 +381,13 @@ type StandaloneOption struct {
 	// Note that these addresses must be online and cannot be promoted.
 	// An example use case is the reader endpoint provided by cloud vendors.
 	ReplicaAddress []string
-	// EnableRedirect enables the CLIENT CAPA redirect feature for Valkey 8+
-	// When enabled, the client will send CLIENT CAPA redirect during connection
-	// initialization and handle REDIRECT responses from the server.
+	// EnableRedirect enables the CLIENT CAPA redirect feature for Valkey 8+.
+	// When enabled, the client sends CLIENT CAPA redirect during connection
+	// initialization and Do/DoMulti/DoCache/DoMultiCache follow REDIRECT
+	// responses (including Valkey 9.2 cluster-replica redirects for keyless
+	// commands such as SCAN and FLUSHDB when READONLY is not sent).
+	// Nodes() returns raw per-node clients, and Dedicated/Dedicate/DoStream/
+	// DoMultiStream/Receive delegate directly without following REDIRECT.
 	EnableRedirect bool
 }
 
