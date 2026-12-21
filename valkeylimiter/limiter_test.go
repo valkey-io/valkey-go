@@ -1610,14 +1610,14 @@ func TestRateLimiterCanceledContextPoolCorruption(t *testing.T) {
 	}
 
 	// A second Allow with a same-length identifier, also cancelled after
-	// queueing, while cmd1 is still unwritten. Nothing in the current
-	// implementation shares mutable state between the two calls (keys are
-	// immutable strings), so cmd1's key cannot be overwritten. If pooled
-	// buffers are ever reintroduced, this only detects the aliasing when
-	// sync.Pool hands cmd1's released buffer to this call: running on the
-	// same goroutine makes that the usual outcome, but sync.Pool may drop
-	// the buffer (e.g. under -race or GC), in which case the regression
-	// could pass undetected.
+	// queueing, while cmd1 is still unwritten. The cancelled first call
+	// must not return its buffer to rateBuffersPool (its command may still
+	// be queued), so this call cannot reuse and overwrite cmd1's key.
+	// If the buffer were returned unconditionally, this would only detect
+	// the aliasing when sync.Pool hands cmd1's released buffer to this
+	// call: running on the same goroutine makes that the usual outcome,
+	// but sync.Pool may drop the buffer (e.g. under -race or GC), in
+	// which case the regression could pass undetected.
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	defer cancel2()
 	if _, err := limiter.Allow(&cancelOnDoneContext{Context: ctx2, cancel: cancel2}, "user-2-omega"); !errors.Is(err, context.Canceled) {
