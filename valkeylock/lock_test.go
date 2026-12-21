@@ -670,10 +670,13 @@ func TestLocker_WithContext_MissingPeers(t *testing.T) {
 					defer wg.Done()
 					lctx, lcancel, err := locker.WithContext(ctx, lck)
 					if err == nil {
-						// The waiter took the lock in the moment cancel() released it. That's
-						// fine, but not earlier, and the lock's context, derived from ctx, must end.
+						// A waiter can take the lock in the moment cancel() releases it; the
+						// lock's context, derived from ctx, then ends too. Getting here while
+						// releasing is still false means the waiter took the lock from a live
+						// holder. The check can't see when the lock was taken, so a waiter that
+						// is slow to get here can still slip past it.
 						if !releasing.Load() {
-							t.Error("got the lock while another holder had it")
+							t.Error("got the lock while the holder still had it")
 						}
 						select {
 						case <-lctx.Done():
