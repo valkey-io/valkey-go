@@ -1630,7 +1630,7 @@ func TestSentinelClientPubSub(t *testing.T) {
 		t.Fatalf("unexpected err %v", err)
 	}
 
-	messages <- PubSubMessage{Channel: "+sentinel", Message: "sentinel 000000  3"}
+	messages <- PubSubMessage{Channel: "+sentinel", Message: "sentinel 000000  3 @ test  0"}
 
 	var added bool
 	for !added {
@@ -1801,7 +1801,7 @@ func TestSentinelReplicaOnlyClientPubSub(t *testing.T) {
 		t.Fatalf("unexpected err %v", err)
 	}
 
-	messages <- PubSubMessage{Channel: "+sentinel", Message: "sentinel 000000  3"}
+	messages <- PubSubMessage{Channel: "+sentinel", Message: "sentinel 000000  3 @ replicaonly  0"}
 
 	var added bool
 	for !added {
