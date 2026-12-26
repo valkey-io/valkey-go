@@ -2137,6 +2137,28 @@ func (b *scanBinaryTarget) UnmarshalBinary(data []byte) error {
 	return nil
 }
 
+func TestSliceCmdScanKeepsFieldOrder(t *testing.T) {
+	client := mock.NewClient(gomock.NewController(t))
+	ctx := context.Background()
+	client.EXPECT().Do(ctx, mock.Match("HMGET", "book", "title", "author")).
+		Return(mock.Result(mock.ValkeyArray(mock.ValkeyString("Emma"), mock.ValkeyString("Austen"))))
+
+	fields := []string{"title", "author"}
+	cmd := NewAdapter(client).HMGet(ctx, "book", fields...)
+	fields[0], fields[1] = fields[1], fields[0]
+
+	var book struct {
+		Title  string `valkey:"title"`
+		Author string `valkey:"author"`
+	}
+	if err := cmd.Scan(&book); err != nil {
+		t.Fatal(err)
+	}
+	if book.Title != "Emma" || book.Author != "Austen" {
+		t.Fatalf("Scan returned title %q and author %q, want Emma and Austen", book.Title, book.Author)
+	}
+}
+
 func TestStringCmdScan(t *testing.T) {
 	ok := func(val string) *StringCmd { return &StringCmd{baseCmd[string]{val: val}} }
 	check := func(err error) {
