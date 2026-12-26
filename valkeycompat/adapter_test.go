@@ -16442,3 +16442,27 @@ func TestMigrateTimeoutIsInMilliseconds(t *testing.T) {
 		})
 	}
 }
+
+func TestZRangeReadOnly(t *testing.T) {
+	client := mock.NewClient(gomock.NewController(t))
+	adapter := NewAdapter(client)
+	ctx := context.Background()
+	client.EXPECT().Do(ctx, mock.Match("ZRANGE", "key", "0", "-1")).Do(
+		func(_ context.Context, cmd valkey.Completed) {
+			if !cmd.IsReadOnly() {
+				t.Error("ZRange should be read-only")
+			}
+		},
+	).Return(mock.Result(mock.ValkeyArray()))
+	client.EXPECT().DoCache(ctx, mock.Match("ZRANGE", "key", "0", "-1", "WITHSCORES"), time.Minute).Do(
+		func(_ context.Context, cmd valkey.Cacheable, _ time.Duration) {
+			completed := valkey.Completed(cmd)
+			if !completed.IsReadOnly() {
+				t.Error("cached ZRangeWithScores should be read-only")
+			}
+		},
+	).Return(mock.Result(mock.ValkeyArray()))
+
+	adapter.ZRange(ctx, "key", 0, -1)
+	adapter.Cache(time.Minute).ZRangeWithScores(ctx, "key", 0, -1)
+}

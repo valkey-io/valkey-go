@@ -2884,7 +2884,7 @@ func (c *Compat) zRangeArgs(withScores bool, z ZRangeArgs) valkey.Completed {
 	if withScores {
 		cmd = cmd.Args("WITHSCORES")
 	}
-	return cmd.Build()
+	return cmd.ReadOnly()
 }
 
 func (c *Compat) ZRange(ctx context.Context, key string, start, stop int64) *StringSliceCmd {
@@ -6734,7 +6734,7 @@ func (c CacheCompat) zRangeArgs(withScores bool, z ZRangeArgs) valkey.Cacheable 
 	if withScores {
 		cmd = cmd.Args("WITHSCORES")
 	}
-	return valkey.Cacheable(cmd.Build())
+	return valkey.Cacheable(cmd.ReadOnly())
 }
 
 func (c CacheCompat) ZRangeWithScores(ctx context.Context, key string, start, stop int64) *ZSliceCmd {
