@@ -572,10 +572,6 @@ the client never discovers the new replicas and continues reading the old shard.
 Requests for a slot whose shard has an online replica but no online primary wait for a primary
 until the request context is done or the client closes. `DisableRetry` returns `ErrNoSlot` instead.
 
-If `CLUSTER SHARDS` reports multiple online primaries for a shard with slots, the client needs permission to
-run `CLUSTER SLOTS` on the same node to verify ownership. If verification fails, requests requiring that primary
-return the verification error. Other shards and reads routed to online replicas via `SendToReplicas` remain available.
-
 When the client follows a `MOVED` redirect from the node that the slot is routed to, it also routes the slot to the
 node that the redirect names until the next topology refresh, so that the following commands for the slot go there
 directly. With `ReplicaOnly`, where the slot map holds replicas, a `MOVED` reply that names a node the client is
