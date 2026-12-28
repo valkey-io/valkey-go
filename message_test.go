@@ -1110,6 +1110,21 @@ func TestValkeyResult(t *testing.T) {
 		if _, err := (ValkeyResult{val: ValkeyMessage{typ: '-'}}).AsGeosearch(); err == nil {
 			t.Fatal("AsGeosearch not failed as expected")
 		}
+		// malformed: empty nested entry
+		if _, err := (ValkeyResult{val: slicemsg('*', []ValkeyMessage{
+			slicemsg('*', []ValkeyMessage{}),
+		})}).AsGeosearch(); err == nil {
+			t.Fatal("AsGeosearch not failed as expected")
+		}
+		// malformed: coordinates with a single element
+		if _, err := (ValkeyResult{val: slicemsg('*', []ValkeyMessage{
+			slicemsg('*', []ValkeyMessage{
+				strmsg('$', "k1"),
+				slicemsg('*', []ValkeyMessage{strmsg(',', "1.0")}),
+			}),
+		})}).AsGeosearch(); err == nil || err.Error() != "got 1, expected 2" {
+			t.Fatalf("AsGeosearch not failed as expected %v", err)
+		}
 		//WithDist, WithHash, WithCoord
 		if ret, _ := (ValkeyResult{val: slicemsg('*', []ValkeyMessage{
 			slicemsg('*', []ValkeyMessage{
