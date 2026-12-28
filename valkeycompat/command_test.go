@@ -1686,6 +1686,79 @@ func TestClusterShardsCmdFrom(t *testing.T) {
 	})
 }
 
+func TestMapStringSliceInterfaceCmdFrom(t *testing.T) {
+	t.Parallel()
+
+	t.Run("RESP3 map", func(t *testing.T) {
+		res := mock.Result(mock.ValkeyMap(map[string]valkey.ValkeyMessage{
+			"a": mock.ValkeyArray(
+				mock.ValkeyMap(map[string]valkey.ValkeyMessage{"team": mock.ValkeyString("x")}),
+				mock.ValkeyArray(mock.ValkeyArray(mock.ValkeyInt64(1), mock.ValkeyFloat64(2))),
+			),
+		}))
+		cmd := newMapStringSliceInterfaceCmd(res)
+		if err := cmd.Err(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		want := map[string][]any{"a": {
+			map[string]any{"team": "x"},
+			[]any{[]any{int64(1), float64(2)}},
+		}}
+		if got := cmd.Val(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("got %#v, want %#v", got, want)
+		}
+	})
+
+	t.Run("RESP2 arrays", func(t *testing.T) {
+		// TS.MRANGE WITHLABELS: [[key, labels, samples], ...]
+		res := mock.Result(mock.ValkeyArray(
+			mock.ValkeyArray(
+				mock.ValkeyString("a"),
+				mock.ValkeyArray(mock.ValkeyArray(mock.ValkeyString("team"), mock.ValkeyString("x"))),
+				mock.ValkeyArray(mock.ValkeyArray(mock.ValkeyInt64(1), mock.ValkeyString("2"))),
+			),
+			mock.ValkeyArray(mock.ValkeyString("b"), mock.ValkeyArray()),
+		))
+		cmd := newMapStringSliceInterfaceCmd(res)
+		if err := cmd.Err(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		want := map[string][]any{
+			"a": {
+				[]any{[]any{"team", "x"}},
+				[]any{[]any{int64(1), "2"}},
+			},
+			"b": {[]any{}},
+		}
+		if got := cmd.Val(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("got %#v, want %#v", got, want)
+		}
+	})
+
+	t.Run("RESP2 empty reply", func(t *testing.T) {
+		cmd := newMapStringSliceInterfaceCmd(mock.Result(mock.ValkeyArray()))
+		if err := cmd.Err(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got := cmd.Val(); len(got) != 0 {
+			t.Fatalf("got %#v, want an empty map", got)
+		}
+	})
+
+	for name, entry := range map[string]valkey.ValkeyMessage{
+		"RESP2 entry without key": mock.ValkeyArray(),
+		"RESP2 entry not array":   mock.ValkeyString("a"),
+		"RESP2 non-string key":    mock.ValkeyArray(mock.ValkeyInt64(1), mock.ValkeyArray()),
+		"RESP2 error value":       mock.ValkeyArray(mock.ValkeyString("a"), mock.ValkeyError("ERR x")),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := newMapStringSliceInterfaceCmd(mock.Result(mock.ValkeyArray(entry))).Err(); err == nil {
+				t.Fatal("expected an error")
+			}
+		})
+	}
+}
+
 // TestCacheHitCmd tests the IsCacheHit and setIsCacheHit functionality for Cmd
 func TestCacheHitCmd(t *testing.T) {
 	cmd := &Cmd{}
