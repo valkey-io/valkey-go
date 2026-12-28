@@ -5101,7 +5101,7 @@ func (c *Compat) TSMRangeWithArgs(ctx context.Context, fromTimestamp int, toTime
 		if options.WithLabels {
 			_cmd.Withlabels()
 		}
-		if options.SelectedLabels != nil {
+		if len(options.SelectedLabels) > 0 {
 			labels := make([]string, 0, len(options.SelectedLabels))
 			for _, l := range options.SelectedLabels {
 				labels = append(labels, str(l))
@@ -5200,7 +5200,7 @@ func (c *Compat) TSMRevRangeWithArgs(ctx context.Context, fromTimestamp int, toT
 		if options.WithLabels {
 			_cmd.Withlabels()
 		}
-		if options.SelectedLabels != nil {
+		if len(options.SelectedLabels) > 0 {
 			labels := make([]string, 0, len(options.SelectedLabels))
 			for _, l := range options.SelectedLabels {
 				labels = append(labels, str(l))
@@ -5284,7 +5284,7 @@ func (c *Compat) TSMGetWithArgs(ctx context.Context, filters []string, options *
 		if options.WithLabels {
 			_cmd.Withlabels()
 		}
-		if options.SelectedLabels != nil {
+		if len(options.SelectedLabels) > 0 {
 			labels := make([]string, 0, len(options.SelectedLabels))
 			for _, l := range options.SelectedLabels {
 				labels = append(labels, str(l))
