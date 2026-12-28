@@ -174,8 +174,9 @@ for i, resp := range client.DoMulti(context.Background(), cmds...) {
 Alternatively, you can use the `MGet` and `MGetCache` helper functions to easily map keys to their corresponding responses.
 
 ```golang
-val, err := MGet(client, ctx, []string{"k1", "k2"})
-fmt.Println(val["k1"].ToString()) // this is the k1 value
+val, err := valkey.MGet(client, ctx, []string{"k1", "k2"})
+k1 := val["k1"]
+fmt.Println(k1.ToString()) // this is the k1 value
 ```
 
 ## [Server-Assisted Client-Side Caching](https://redis.io/docs/latest/develop/clients/client-side-caching/)
@@ -423,7 +424,7 @@ wait := c.SetPubSubHooks(valkey.PubSubHooks{
     //   go func() {
     //       // long work or client.Do(...)
     //   }()
-  }
+  },
 })
 c.Do(ctx, c.B().Subscribe().Channel("ch").Build())
 err := <-wait // disconnected with err
