@@ -8,7 +8,7 @@ Though the native [`valkey-go`](https://github.com/valkey-io/valkey-go) command 
 
 ## Migrating from go-redis
 
-For a complete, end-to-end guide covering Standalone, Cluster, Sentinel, TLS, pipelines, transactions, Pub/Sub, client-side caching, `valkeycompatrate`, `valkeycompatmock`, OpenTelemetry, Memorystore for Valkey, behavioral differences, panic sites, and direct `go-redis` v8 migration, see the **[go-redis to valkey-go Migration Guide](./MIGRATION.md)**.
+For a complete, end-to-end guide covering Standalone, Cluster, Sentinel, TLS, pipelines, transactions, Pub/Sub, client-side caching, `valkeycompatrate`, `valkeycompatmock`, OpenTelemetry, Memorystore for Valkey, behavioral differences, and direct `go-redis` v8 migration, see the **[go-redis to valkey-go Migration Guide](./MIGRATION.md)**.
 
 ## Examples
 

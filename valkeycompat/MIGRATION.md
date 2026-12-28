@@ -34,12 +34,11 @@ This guide explains how to migrate Go applications from [`github.com/redis/go-re
   - [4.9 Unit Testing and Mocking (`valkeycompatmock`)](#49-unit-testing-and-mocking-valkeycompatmock)
   - [4.10 OpenTelemetry (`valkeyotel`, `valkeyotelgcp`) and Hooks (`valkeyhook`)](#410-opentelemetry-valkeyotel-valkeyotelgcp-and-hooks-valkeyhook)
   - [4.11 Google Cloud Memorystore for Valkey (`valkeygcp`)](#411-google-cloud-memorystore-for-valkey-valkeygcp)
-- [5. Behavioral Differences, Runtime Panics, and API Compatibility Reference](#5-behavioral-differences-runtime-panics-and-api-compatibility-reference)
+- [5. Behavioral Differences and API Compatibility Reference](#5-behavioral-differences-and-api-compatibility-reference)
   - [5.1 Error Strings, `Nil` Identity, and Return Conventions](#51-error-strings-nil-identity-and-return-conventions)
   - [5.2 Cluster Cross-Slot Panics](#52-cluster-cross-slot-panics)
-  - [5.3 Explicit `panic()` Sites in `valkeycompat`](#53-explicit-panic-sites-in-valkeycompat)
-  - [5.4 Method Signature Differences](#54-method-signature-differences)
-  - [5.5 Missing `UniversalClient`, `Cmdable`, and `*Cmd` Methods](#55-missing-universalclient-cmdable-and-cmd-methods)
+  - [5.3 Method Signature Differences](#53-method-signature-differences)
+  - [5.4 Missing `UniversalClient` and `*Cmd` Methods](#54-missing-universalclient-and-cmd-methods)
 - [6. Sample Application Migration](#6-sample-application-migration)
 - [7. Direct Migration from `go-redis` v8](#7-direct-migration-from-go-redis-v8)
 - [8. Graduating to the Native Command Builder (Optional)](#8-graduating-to-the-native-command-builder-optional)
@@ -54,13 +53,13 @@ This guide explains how to migrate Go applications from [`github.com/redis/go-re
 | Component | Requirement / Reference | Notes |
 | :--- | :--- | :--- |
 | Go toolchain | **Go 1.26.0+** | Required by `valkey-go`, `valkeycompat`, and `go-redis` v9.23.0+. |
-| `valkey-go` | `v1.0.81+` | Latest tagged release; see [Section 1.2](#12-changes-in-v1081-vs-v1080) if upgrading from `v1.0.80`. |
+| `valkey-go` | `v1.0.81+` | Minimum recommended release; see [Section 1.2](#12-changes-in-v1081-vs-v1080) if upgrading from `v1.0.80`. |
 | `go-redis` | `v9.23.0` / `v9.24.1` (or direct from `v8`) | `valkeycompat` targets the `go-redis` v9 `Cmdable` surface; see [Section 7](#7-direct-migration-from-go-redis-v8) for direct single-hop v8 migration. |
 | Valkey server | Valkey `7.2`, `8.0`, `8.1`, `9.0`, `9.1`, `9.2` | RESP3 is used by default; set `AlwaysRESP2: true` and `DisableCache: true` for RESP2-only servers or proxies. |
 
 ### 1.2 Changes in `v1.0.81` (vs. `v1.0.80`)
 
-Use the latest tagged release (`v1.0.81+`). If your project is still pinned to `v1.0.80`, note the following `valkeycompat` and core fixes shipped in `v1.0.81`:
+Use `v1.0.81` or later. If your project is still pinned to `v1.0.80`, note the following `valkeycompat` and core fixes shipped in `v1.0.81`:
 
 | Area | On `v1.0.80` | In `v1.0.81+` |
 | :--- | :--- | :--- |
@@ -74,8 +73,6 @@ Use the latest tagged release (`v1.0.81+`). If your project is still pinned to `
 | `GetToBuffer` with buffer smaller than value | Returned partial byte count without draining the remaining reply bytes. | Drains the reply and returns `(0, err)` wrapping `io.ErrShortBuffer`, keeping the connection reusable. |
 | Core & ecosystem modules | — | Adds `ClientOption.YieldBeforeFlush`, `VALKEY_NO_PROTOCOL_BUG_PANIC` + `valkey.ErrProtocolBug`, `valkey.IsValkeyNoPerm`, cluster slot-owner learning from `MOVED` replies, default `Sentinel.Dialer` timeout/keepalive, `valkeyotel` `db.cache.source` metric attribute, `valkeyotelgcp` (+ Cloud Monitoring dashboard), and `valkeygcp` (`WithTokenAuth`, `WithZoneAwareReads`, `WithReadYourWrites`, `ImpersonateSA`, `SelectDB` error hint). |
 
-> **Note (`main` / next release after `v1.0.81`):** On `main` (scheduled for the next tagged release), `valkeycompat` also adds `DelExArgs`, `IncrEXInt`, `IncrEXFloat`, `SetIFNE`, `SetIFNEGet` (plus `SetArgs{Mode: "IFNE"}`), `XAckDel`, `XDelEx`, `ErrNoScript`, and `XReadArgs.ID`. Stay on tagged `v1.0.81` until the next release rather than running `go get github.com/valkey-io/valkey-go/valkeycompat@main` on its own, which resolves the root module to `v1.0.81` and fails to build because `valkeycompat` on `main` calls `AsXReadStreams` added on `main`.
-
 ### 1.3 Valkey Server Command Compatibility
 
 `valkeycompat` exposes methods for commands introduced across multiple Valkey (and Redis) releases. Calling a command against an older server returns a server error (`unknown command` or `syntax error`).
@@ -84,10 +81,10 @@ Use the latest tagged release (`v1.0.81+`). If your project is still pinned to `
 | :--- | :--- | :--- |
 | `WAITAOF`, `EXPIRETIME`, `PEXPIRETIME`, `SORT_RO`, `SET ... NX GET` | Valkey 7.2+ | `WaitAOF`, `ExpireTime`, `PExpireTime`, `SortRO`, `SetArgs` |
 | `CLIENT KILL MAXAGE`, `CLIENT CAPA redirect`, Lua `os.clock` | Valkey 8.0+ | `ClientKillByFilter`, `StandaloneOption.EnableRedirect`, `Eval` |
-| `SET ... IFEQ`, `COMMANDLOG` | Valkey 8.1+ | `SetIFEQ`, `SetIFEQGet`, `SetArgs{Mode: "IFEQ", MatchValue: ...}` (`v1.0.81+`); `COMMANDLOG` via native `client.B().Arbitrary(...)` |
+| `SET ... IFEQ` | Valkey 8.1+ | `SetIFEQ`, `SetIFEQGet`, `SetArgs{Mode: "IFEQ", MatchValue: ...}` (`v1.0.81+`) |
 | Hash field expiration (`HEXPIRE`, `HPEXPIRE`, `HTTL`, `HPTTL`, `HPERSIST`, `HGETEX`, `HSETEX`), `DELIFEQ`, `cluster-databases` | Valkey 9.0+ | `HExpire*`, `HPExpire*`, `HTTL`, `HPTTL`, `HPersist`, `HGetEX`, `HSetEX`, `ClientOption.SelectDB` in Cluster mode; `DELIFEQ` via native `client.B().Delifeq()` |
 | `MSETEX`, `HGETDEL`, `CLUSTERSCAN` | Valkey 9.1+ | `MSetEX`, `HGetDel`; `CLUSTERSCAN` via native `client.B().Clusterscan()` |
-| `DELEX`, `INCREX`, `SET ... IFNE`, `XACKDEL`, `XDELEX`, `HOTKEYS`, Path Hash (`PH*`) | Valkey 9.2+ | On `v1.0.81`, via native `client.B().Delex()`, `Increx()`, `Set()...Ifne()`, `Xackdel()`, `Xdelex()`, `HotkeysGet()`/`HotkeysReset()` (`PH*` via `Arbitrary(...)`). On `main` / next release, `valkeycompat` adds `DelExArgs`, `IncrEXInt`/`IncrEXFloat`, `SetIFNE`/`SetIFNEGet` (and `SetArgs{Mode: "IFNE"}`), `XAckDel`, and `XDelEx`. |
+| `DELEX`, `INCREX`, `SET ... IFNE`, `XACKDEL`, `XDELEX`, `HOTKEYS` | Valkey 9.2+ | Native `client.B().Delex()`, `Increx()`, `Set()...Ifne()`, `Xackdel()`, `Xdelex()`, `HotkeysGet()`/`HotkeysReset()` |
 
 > **Note:** On Valkey 9.0+, `cluster-databases` defaults to `1` (only DB `0`). Setting `ClientOption.SelectDB` to a non-zero index in Cluster mode requires the cluster to be configured with `cluster-databases > SelectDB`; otherwise `NewClient` fails with `DB index is out of range` (or `SELECT is not allowed in cluster mode` on Valkey 8.x and earlier).
 
@@ -292,7 +289,7 @@ Supported `valkey.ParseURL` query parameters:
 
 > **Important:** In `go-redis`, `ContextTimeoutEnabled` defaults to `false`, which means `go-redis` **ignores** `context.WithTimeout` deadlines once a command is sent over the network and waits for `ReadTimeout` (default 5 s in `v9.23+`) instead. **`valkey-go` enforces the caller's `ctx` deadline on command execution** (note that returning early on timeout does not guarantee the server did not already execute a sent command), **with two connection-acquisition exceptions:** (1) in Standalone and Sentinel modes, `Dedicated` / `Dedicate()` (called by `Watch` and `PubSub`) acquires a connection from the blocking pool with `context.Background()`, so if the blocking pool (`BlockingPoolSize`, default `1024`) is full, that wait is not bounded by the caller's `ctx` deadline; and (2) when another goroutine is already dialing the same multiplexed connection slot, concurrent commands wait for that dial attempt to complete (`mux._pipe`) without checking their own `ctx` deadline.
 >
-> **Manual cancellation before a deadline (`context.WithCancel`):** Calling `cancel()` before a deadline is only observed once a connection has entered pipeline mode (started automatically under concurrency). On low-concurrency connections or dedicated blocking-pool connections (such as `BLPOP` or `XREAD BLOCK`), set `ClientOption.AlwaysPipelining: true` if you need explicit `cancel()` respected promptly.
+> **Manual cancellation (`context.WithCancel`):** Calling `cancel()` on a `context.WithCancel` context with **no deadline** is already observed promptly, even for blocking commands such as `BLPOP` or `XREAD BLOCK` with `AlwaysPipelining` off. `ClientOption.AlwaysPipelining: true` is only needed when the context **also has a deadline** (for example, `context.WithTimeout` / `context.WithDeadline` or a `WithCancel` derived from one) and you want `cancel()` to take effect before that deadline expires.
 
 Before migrating, audit any call sites that pass a short `context.WithTimeout` (for example, 50 ms) that previously relied on `go-redis` silently falling back to `ReadTimeout`.
 
@@ -301,7 +298,7 @@ Before migrating, audit any call sites that pass a short `context.WithTimeout` (
 | `DialTimeout` (5 s) | `Dialer.Timeout` | Defaults to `5s` (`Dialer.KeepAlive` defaults to `1s`). |
 | `WriteTimeout` (5 s in `v9.23+`) | `ConnWriteTimeout` | Defaults to `max(1s, Dialer.KeepAlive) * 10` (`10s` with the default `1s` keepalive). Controls per-connection I/O deadline and background `PING` health checks. |
 | `ReadTimeout` (5 s in `v9.23+`) | Per-call `context.WithTimeout` + `ConnWriteTimeout` | `valkey-go` has no global `ReadTimeout` field; enforce per-operation budgets via `ctx` (noting the two connection-acquisition exceptions above). |
-| `ContextTimeoutEnabled` (`false`) | Always enabled for command execution | Cannot be disabled; subject to the two connection-acquisition exceptions above. Set `AlwaysPipelining: true` to observe manual `cancel()` before deadlines on dedicated/blocking connections. |
+| `ContextTimeoutEnabled` (`false`) | Always enabled for command execution | Cannot be disabled; subject to the two connection-acquisition exceptions above. `cancel()` without a deadline is observed promptly by default; set `AlwaysPipelining: true` only when the context also has a deadline and you want `cancel()` to take effect before it. |
 
 ### 3.4 Cluster Mode
 
@@ -700,13 +697,15 @@ func checkLimit(ctx context.Context, rdb valkeycompat.Cmdable) {
 	}
 	fmt.Printf("allowed=%d remaining=%d retryAfter=%v\n", res.Allowed, res.Remaining, res.RetryAfter)
 
-	// Bonus APIs beyond redis_rate/v10:
+	// Partial-grant and reset helpers (matching redis_rate/v10):
 	partial, err := limiter.AllowAtMost(ctx, "user:123", limit, 5)
 	if err != nil {
 		log.Fatal(err)
 	}
 	fmt.Println("granted:", partial.Allowed)
-	_ = limiter.Reset(ctx, "user:123")
+	if err := limiter.Reset(ctx, "user:123"); err != nil {
+		log.Fatal(err)
+	}
 }
 ```
 
@@ -998,7 +997,7 @@ Memorystore-specific migration notes (see the [`valkeygcp` README](https://githu
 
 ---
 
-## 5. Behavioral Differences, Runtime Panics, and API Compatibility Reference
+## 5. Behavioral Differences and API Compatibility Reference
 
 ### 5.1 Error Strings, `Nil` Identity, and Return Conventions
 
@@ -1026,19 +1025,7 @@ Use one of three safe patterns in Cluster mode:
 2. **Use `rdb.Pipelined(...)` with single-slot keyed commands only (when independent execution is acceptable):** Plain pipelines automatically fan out per-key commands (`pipe.Get`, `pipe.Del`, `pipe.Set`) across cluster shards without panicking, provided each individual command stays within one slot and no keyless command (`Ping`, `Publish`, `Echo`, …) is mixed into a multi-slot batch. (Pipelines do not replace atomic multi-key commands such as `MSet` or optimistic locking with `Watch`.)
 3. **Use native multi-slot helpers:** `valkey.MGet(rdb.Client(), ctx, keys)` groups keys by slot into parallel `MGET` calls (preserving `MGET`'s `nil` behavior on non-string keys); `valkey.MGetCache(rdb.Client(), ctx, ttl, keys)` adds client-side caching via per-key `GET`s (see [Section 4.1](#41-pipelining) for non-string-key `WRONGTYPE` and wrapped-client semantics).
 
-### 5.3 Explicit `panic()` Sites in `valkeycompat`
-
-In addition to cluster cross-slot validation, `valkeycompat` contains explicit `panic()` calls across `adapter.go`, `command.go`, `pipeline.go`, and `tx.go` where `go-redis` may return an error instead. Guard dynamic user input before passing it to these methods:
-
-| Category | Affected Methods & Conditions |
-| :--- | :--- |
-| **Invalid option / enum values** | `SetArgs` (unknown `Mode`, or `Mode: "IFEQ"` — and on `main` / next release `Mode: "IFNE"` — with `MatchValue: nil`), `DelExArgs` (`main` / next release: invalid `Mode`, or `Mode: "IFEQ"`/`"IFNE"` with `MatchValue: nil`), `Sort` / `SortRO` / `SortStore` / `SortInterfaces` (`Order` not `""`/`"ASC"`/`"DESC"`), `LInsert` (`op` not `"BEFORE"`/`"AFTER"`), `GeoDist` (invalid unit), `BFInfoArg` (unknown option), `JSONSetMode` (mode not `"XX"`/`"NX"`), `TSAddWithArgs` / `TSCreateWithArgs` / `TSAlter` (invalid `DuplicatePolicy`), `FTAggregateWithArgs` / `FTCreate` / `FTAlter` / `FTExplainWithArgs` / `FTSpellCheckWithArgs` / `FTSearchWithArgs` (invalid/conflicting schema or sort flags). |
-| **Extra variadic or mismatched arguments** | `BitPos` (>2 extra args), `ZPopMin` / `ZPopMax` (>1 count arg), `MemoryUsage` (>1 sample arg), `GeoRadius` / `GeoRadiusByMember` (when `Store`/`StoreDist` set), `GeoRadiusStore` / `GeoRadiusByMemberStore` (when neither `Store` nor `StoreDist` set), `TSMAdd` (non-`int` timestamp/value elements), `TSRangeWithArgs` / `TSRevRangeWithArgs` / `TSMRangeWithArgs` / `TSMRevRangeWithArgs` (`FilterByValue` length != 2), `JSONArrIndex` (wrong extra arg count), `Cache(ttl).EvalRO` / `EvalShaRO` / `FCallRO` (`len(keys) != 1`). |
-| **Unsupported calls on `Pipeline` / `TxPipeline`** | Both `Pipeline` and `TxPipeline`: `Cache`, `Subscribe`, `PSubscribe`, `SSubscribe`, `Watch`, `ForEachMaster`, `GetToBuffer`. |
-| **Unsupported calls on `Tx` proxy** | Internal `valkey.Client` methods (`DoCache`, `DoMultiCache`, `DoStream`, `DoMultiStream`, `Dedicated`, `Dedicate`, `Nodes`, `Mode`) inside `Watch`. |
-| **Unexpected module reply formats** | Response parsers for `ScanDumpCmd`, `TopKInfoCmd`, `TSTimestampValueCmd`, `JSONCmd`, `AggregateCmd`, `FTSpellCheckCmd`, `FTSearchCmd`, `FTSynDumpCmd` if the server returns an unexpected RESP shape. |
-
-### 5.4 Method Signature Differences
+### 5.3 Method Signature Differences
 
 Most `valkeycompat.Cmdable` methods have identical signatures to `go-redis` v9. Compile-time signature differences fall into three mechanical patterns, plus a small set of `UniversalClient` interface and method-casing differences:
 
@@ -1049,7 +1036,7 @@ Most `valkeycompat.Cmdable` methods have identical signatures to `go-redis` v9. 
 | **3. Renamed command result types** | `HGetAll`, `ConfigGet` (`*StringStringMapCmd` vs `*MapStringStringCmd`); `PubSubNumSub`, `PubSubShardNumSub` (`*StringIntMapCmd` vs `*MapStringIntCmd`); `InfoMap` (`*StringStringStringMapCmd` vs `*InfoCmd`); `GeoSearchLocation` (`GeoSearchLocationQuery` by value + `*GeoLocationCmd` vs `*GeoSearchLocationCmd`). | Call `.Result()` / `.Val()` directly (which return the same Go maps/slices), or update explicit `*Cmd` variable types. |
 | **4. `UniversalClient` interfaces & method casing** | `Watch(ctx, func(valkeycompat.Tx) error, ...)`, `Subscribe`/`PSubscribe`/`SSubscribe` returning `valkeycompat.PubSub` (interfaces, not pointers); `SetEX` (uppercase `EX`, vs `go-redis` `SetEx`); `FCallRO` (uppercase `RO`, vs `go-redis` alias `FCallRo`). | Drop `*` on `Tx` and `PubSub`; rename `SetEx` -> `SetEX` and `FCallRo` -> `FCallRO`. |
 
-### 5.5 Missing `UniversalClient`, `Cmdable`, and `*Cmd` Methods
+### 5.4 Missing `UniversalClient` and `*Cmd` Methods
 
 #### `UniversalClient` Methods Not on `valkeycompat.Cmdable`
 
@@ -1069,28 +1056,6 @@ Most `valkeycompat.Cmdable` methods have identical signatures to `go-redis` v9. 
 | `rdb.Scan(...).Iterator()` | Declare `var cursor uint64` outside the loop, call `keys, next, err := rdb.Scan(ctx, cursor, match, count).Result()`, and assign `cursor = next` until `cursor == 0` (avoid shadowing `cursor` with `:=` inside the loop). |
 | `StringSliceCmd.ScanSlice(&dst)` | Call `.Result()` and iterate/parse the `[]string` slice. |
 | `Cmder.Name()` / `Args()` / `String()` / `Clone()` | `valkeycompat.Cmder` only exposes `Err() error` and `SetErr(error)`. Retain typed `*Cmd` references from pipelines. |
-
-#### Valkey Commands and `go-redis` `Cmdable` Methods Not on `valkeycompat`
-
-Some newer Valkey commands and Redis-specific `go-redis` v9 `Cmdable` methods are not on `valkeycompat.Cmdable`:
-
-- **Valkey 9.2 commands on `main` / next release (via native `client.B()` on `v1.0.81`):** `DELEX` (`DelExArgs` / `B().Delex()`), `INCREX` (`IncrEXInt`, `IncrEXFloat` / `B().Increx()`), `SET ... IFNE` (`SetIFNE`, `SetIFNEGet`, `SetArgs{Mode: "IFNE"}` / `B().Set()...Ifne()`), `XACKDEL` (`XAckDel` / `B().Xackdel()`), and `XDELEX` (`XDelEx` / `B().Xdelex()`).
-- **Other Valkey / standard commands available via native typed builders (`client.B()`):** `DELIFEQ` (`B().Delifeq()`), `CLUSTERSCAN` (`B().Clusterscan()`), `HOTKEYS` (`B().HotkeysGet()` / `B().HotkeysReset()`), `CLUSTER MYID` (`B().ClusterMyid()`), `OBJECT FREQ` (`B().ObjectFreq()`), `ACL GETUSER` (`B().AclGetuser()`), and `CLUSTER SLOT-STATS` (`B().ClusterSlotStats()`).
-- **Valkey commands without a typed builder (use `client.B().Arbitrary(...)`):** `COMMANDLOG` (Valkey 8.1+) and Path Hash (`PH*`, Valkey 9.2+).
-- **Client-tracking and maintenance helpers:** `ClientTracking*` is managed automatically by `valkey-go`'s `ClientOption.DisableCache` and `ClientTrackingOptions`. `ClientMaintNotifications` sends `CLIENT MAINT_NOTIFICATIONS`, which Valkey does not implement (and is not covered by `DisableCache` / `ClientTrackingOptions`).
-- **Redis-specific module or extension commands:** Redis Array (`AR*`), Vector Sets (`V*`), TimeSeries pivot/read (`TSN*`/`TSRead*`/`TSQuery*`), `XTRIM ... KEEPREF|DELREF|ACKED` (`XTrim*Mode`; Valkey supports these flags on `XDELEX`/`XACKDEL`, not `XTRIM`), `SetIFDEQ*`/`SetIFDNE*`/`Digest`, `HImport*`, `BitOpDiff*`/`BitOpAndOr`/`BitOpOne`, `FTAliasList`/`FTHybrid*`, `LMoveM`/`BLMoveM`, `SDiffCard`/`SUnionCard`, `JSONSetWithArgs`, and `go-redis v9.24.1` Redis additions (`SExpire*`/`SPExpire*`/`STTL`/`SPTTL`/`SPersist`/`SAddEX*`, `ZMove*`/`BZMove*`, `Bless*`, `BitRangeIntArray*`, `CMSInitBy*CellSize`, `CFCompact`).
-
-On `v1.0.81`, execute commands not yet on `valkeycompat` (such as `DELEX`, added to `valkeycompat` as `DelExArgs` on `main` / next release) through the underlying `valkey.Client`'s typed builder (or `Arbitrary(...)` for commands without a typed builder):
-
-```go
-n, err := rdb.Client().Do(ctx,
-	rdb.Client().B().Delex().Key("lock:job").Ifeq("worker-1").Build(),
-).AsInt64()
-if err != nil {
-	log.Fatal(err)
-}
-fmt.Println(n)
-```
 
 ---
 
@@ -1290,7 +1255,7 @@ Applications currently on `github.com/go-redis/redis/v8` can migrate directly to
 | `Options.Limiter` | Implement via `valkeyhook.WithHook` or application middleware | `valkey-go` has no built-in client-side `Limiter` option. |
 | `ZAdd(ctx, key, &redis.Z{...})` (pointers) | `ZAdd(ctx, key, valkeycompat.Z{...})` (values) | `Z` elements are passed by value, not pointer. |
 | `ZAddCh`, `ZAddNXCh`, `ZAddXXCh`, `ZIncr`, `ZIncrNX`, `ZIncrXX` | `ZAddArgs` / `ZAddArgsIncr` (e.g., `ZAddArgs{NX: true, Ch: true, Members: ...}`) | Use `ZAddArgs` for count results and `ZAddArgsIncr` for score-increment results (`ZAddArgsIncr` is implemented on `valkeycompat`). |
-| `ZRangeBy`, `XAddArgs`, `Sort`, `GeoSearchQuery` pointers | Pass structs by value (no `&`) | Same pass-by-value rule as Section 5.4. |
+| `ZRangeBy`, `XAddArgs`, `Sort`, `GeoSearchQuery` pointers | Pass structs by value (no `&`) | Same pass-by-value rule as Section 5.3. |
 | `Set(ctx, k, v, redis.KeepTTL)` | `Set(ctx, k, v, valkeycompat.KeepTTL)` | Constant value (`-1`) is identical. |
 | `redis.Hook` (`BeforeProcess`/`AfterProcess`) | `valkeyhook.Hook` (`Do`/`DoMulti`/`DoCache`/...) | Wraps `valkey.Client` via `valkeyhook.WithHook`. |
 
@@ -1379,12 +1344,15 @@ for i, resp := range native.DoMulti(ctx, cmds...) {
 	fmt.Println(cmds[i].Commands()[1], "=", v)
 }
 
-// 5. Escape hatch for commands without a typed builder (e.g., COMMANDLOG on Valkey 8.1+):
-entries, err := native.Do(ctx, native.B().Arbitrary("COMMANDLOG", "GET").Args("10", "slow").Build()).ToArray()
-if err != nil {
+// 5. Escape hatch for custom module or ad-hoc commands via Arbitrary:
+reply, err := native.Do(ctx, native.B().Arbitrary("MYMODULE.GET").Keys("user:1").Args("detail").Build()).ToString()
+if valkey.IsValkeyNil(err) {
+	fmt.Println("not found")
+} else if err != nil {
 	log.Fatal(err)
+} else {
+	fmt.Println("reply:", reply)
 }
-fmt.Println("slowlog entries:", len(entries))
 ```
 
 > **Note:** `valkey-go` pools and recycles `Completed` commands inside `Do` and `DoMulti`. Never reuse a `Completed` command across multiple calls, and call `.Pin()` on a command if you need to read `cmd.Commands()` after executing it.
