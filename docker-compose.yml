@@ -131,3 +131,18 @@ services:
       - "7010:7010"
       - "7011:7011"
       - "7012:7012"
+  clusterdb:
+    image: valkey/valkey:9.2-alpine
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        valkey-server --port 7021 --save "" --appendonly no --cluster-enabled yes --cluster-config-file 7021.conf --cluster-databases 16 &
+        valkey-server --port 7022 --save "" --appendonly no --cluster-enabled yes --cluster-config-file 7022.conf --cluster-databases 16 &
+        valkey-server --port 7023 --save "" --appendonly no --cluster-enabled yes --cluster-config-file 7023.conf --cluster-databases 16 &
+        while ! valkey-cli --cluster create 127.0.0.1:7021 127.0.0.1:7022 127.0.0.1:7023 --cluster-yes; do sleep 1; done
+        wait
+    ports:
+      - "7021:7021"
+      - "7022:7022"
+      - "7023:7023"
