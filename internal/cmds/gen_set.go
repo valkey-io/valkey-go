@@ -366,12 +366,29 @@ func (c SismemberKey) Member(member string) SismemberMember {
 
 type SismemberMember Incomplete
 
+func (c SismemberMember) Xx() SismemberXx {
+	c.cs.s = append(c.cs.s, "XX")
+	return (SismemberXx)(c)
+}
+
 func (c SismemberMember) Build() Completed {
 	c.cs.Build()
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
 
 func (c SismemberMember) Cache() Cacheable {
+	c.cs.Build()
+	return Cacheable{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type SismemberXx Incomplete
+
+func (c SismemberXx) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+func (c SismemberXx) Cache() Cacheable {
 	c.cs.Build()
 	return Cacheable{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }

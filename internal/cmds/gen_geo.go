@@ -2871,6 +2871,21 @@ func (c GeosearchKey) Fromlonlat(longitude float64, latitude float64) GeosearchF
 	return (GeosearchFrommemberFromlonlat)(c)
 }
 
+func (c GeosearchKey) Byradius(radius float64) GeosearchCircleCircleByradius {
+	c.cs.s = append(c.cs.s, "BYRADIUS", strconv.FormatFloat(radius, 'f', -1, 64))
+	return (GeosearchCircleCircleByradius)(c)
+}
+
+func (c GeosearchKey) Bybox(width float64) GeosearchCircleBoxBybox {
+	c.cs.s = append(c.cs.s, "BYBOX", strconv.FormatFloat(width, 'f', -1, 64))
+	return (GeosearchCircleBoxBybox)(c)
+}
+
+func (c GeosearchKey) NumVertices(numVertices int64) GeosearchCirclePolygonNumVertices {
+	c.cs.s = append(c.cs.s, "BYPOLYGON", strconv.FormatInt(numVertices, 10))
+	return (GeosearchCirclePolygonNumVertices)(c)
+}
+
 type GeosearchOrderAsc Incomplete
 
 func (c GeosearchOrderAsc) Count(count int64) GeosearchCountCount {
@@ -3501,6 +3516,21 @@ func (c GeosearchstoreSource) Frommember(member string) GeosearchstoreFrommember
 func (c GeosearchstoreSource) Fromlonlat(longitude float64, latitude float64) GeosearchstoreFrommemberFromlonlat {
 	c.cs.s = append(c.cs.s, "FROMLONLAT", strconv.FormatFloat(longitude, 'f', -1, 64), strconv.FormatFloat(latitude, 'f', -1, 64))
 	return (GeosearchstoreFrommemberFromlonlat)(c)
+}
+
+func (c GeosearchstoreSource) Byradius(radius float64) GeosearchstoreCircleCircleByradius {
+	c.cs.s = append(c.cs.s, "BYRADIUS", strconv.FormatFloat(radius, 'f', -1, 64))
+	return (GeosearchstoreCircleCircleByradius)(c)
+}
+
+func (c GeosearchstoreSource) Bybox(width float64) GeosearchstoreCircleBoxBybox {
+	c.cs.s = append(c.cs.s, "BYBOX", strconv.FormatFloat(width, 'f', -1, 64))
+	return (GeosearchstoreCircleBoxBybox)(c)
+}
+
+func (c GeosearchstoreSource) NumVertices(numVertices int64) GeosearchstoreCirclePolygonNumVertices {
+	c.cs.s = append(c.cs.s, "BYPOLYGON", strconv.FormatInt(numVertices, 10))
+	return (GeosearchstoreCirclePolygonNumVertices)(c)
 }
 
 type GeosearchstoreStoredist Incomplete

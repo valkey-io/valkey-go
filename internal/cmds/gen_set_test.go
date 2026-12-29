@@ -14,6 +14,8 @@ func set0(s Builder) {
 	s.Sintercard().Numkeys(1).Key("1").Key("1").Limit(1).Build()
 	s.Sintercard().Numkeys(1).Key("1").Key("1").Build()
 	s.Sinterstore().Destination("1").Key("1").Key("1").Build()
+	s.Sismember().Key("1").Member("1").Xx().Build()
+	s.Sismember().Key("1").Member("1").Xx().Cache()
 	s.Sismember().Key("1").Member("1").Build()
 	s.Sismember().Key("1").Member("1").Cache()
 	s.Smembers().Key("1").Build()

@@ -701,6 +701,130 @@ func (c IncrexByByint) Build() Completed {
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
 
+type IncrexConditionNx Incomplete
+
+func (c IncrexConditionNx) Byfloat(byfloat float64) IncrexByByfloat {
+	c.cs.s = append(c.cs.s, "BYFLOAT", strconv.FormatFloat(byfloat, 'f', -1, 64))
+	return (IncrexByByfloat)(c)
+}
+
+func (c IncrexConditionNx) Byint(byint int64) IncrexByByint {
+	c.cs.s = append(c.cs.s, "BYINT", strconv.FormatInt(byint, 10))
+	return (IncrexByByint)(c)
+}
+
+func (c IncrexConditionNx) Lbound(lbound float64) IncrexLbound {
+	c.cs.s = append(c.cs.s, "LBOUND", strconv.FormatFloat(lbound, 'f', -1, 64))
+	return (IncrexLbound)(c)
+}
+
+func (c IncrexConditionNx) Ubound(ubound float64) IncrexUbound {
+	c.cs.s = append(c.cs.s, "UBOUND", strconv.FormatFloat(ubound, 'f', -1, 64))
+	return (IncrexUbound)(c)
+}
+
+func (c IncrexConditionNx) Saturate() IncrexSaturate {
+	c.cs.s = append(c.cs.s, "SATURATE")
+	return (IncrexSaturate)(c)
+}
+
+func (c IncrexConditionNx) ExSeconds(seconds int64) IncrexExpirationExSeconds {
+	c.cs.s = append(c.cs.s, "EX", strconv.FormatInt(seconds, 10))
+	return (IncrexExpirationExSeconds)(c)
+}
+
+func (c IncrexConditionNx) PxMilliseconds(milliseconds int64) IncrexExpirationPxMilliseconds {
+	c.cs.s = append(c.cs.s, "PX", strconv.FormatInt(milliseconds, 10))
+	return (IncrexExpirationPxMilliseconds)(c)
+}
+
+func (c IncrexConditionNx) ExatTimestamp(timestamp int64) IncrexExpirationExatTimestamp {
+	c.cs.s = append(c.cs.s, "EXAT", strconv.FormatInt(timestamp, 10))
+	return (IncrexExpirationExatTimestamp)(c)
+}
+
+func (c IncrexConditionNx) PxatMillisecondsTimestamp(millisecondsTimestamp int64) IncrexExpirationPxatMillisecondsTimestamp {
+	c.cs.s = append(c.cs.s, "PXAT", strconv.FormatInt(millisecondsTimestamp, 10))
+	return (IncrexExpirationPxatMillisecondsTimestamp)(c)
+}
+
+func (c IncrexConditionNx) Persist() IncrexExpirationPersist {
+	c.cs.s = append(c.cs.s, "PERSIST")
+	return (IncrexExpirationPersist)(c)
+}
+
+func (c IncrexConditionNx) Enx() IncrexEnx {
+	c.cs.s = append(c.cs.s, "ENX")
+	return (IncrexEnx)(c)
+}
+
+func (c IncrexConditionNx) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type IncrexConditionXx Incomplete
+
+func (c IncrexConditionXx) Byfloat(byfloat float64) IncrexByByfloat {
+	c.cs.s = append(c.cs.s, "BYFLOAT", strconv.FormatFloat(byfloat, 'f', -1, 64))
+	return (IncrexByByfloat)(c)
+}
+
+func (c IncrexConditionXx) Byint(byint int64) IncrexByByint {
+	c.cs.s = append(c.cs.s, "BYINT", strconv.FormatInt(byint, 10))
+	return (IncrexByByint)(c)
+}
+
+func (c IncrexConditionXx) Lbound(lbound float64) IncrexLbound {
+	c.cs.s = append(c.cs.s, "LBOUND", strconv.FormatFloat(lbound, 'f', -1, 64))
+	return (IncrexLbound)(c)
+}
+
+func (c IncrexConditionXx) Ubound(ubound float64) IncrexUbound {
+	c.cs.s = append(c.cs.s, "UBOUND", strconv.FormatFloat(ubound, 'f', -1, 64))
+	return (IncrexUbound)(c)
+}
+
+func (c IncrexConditionXx) Saturate() IncrexSaturate {
+	c.cs.s = append(c.cs.s, "SATURATE")
+	return (IncrexSaturate)(c)
+}
+
+func (c IncrexConditionXx) ExSeconds(seconds int64) IncrexExpirationExSeconds {
+	c.cs.s = append(c.cs.s, "EX", strconv.FormatInt(seconds, 10))
+	return (IncrexExpirationExSeconds)(c)
+}
+
+func (c IncrexConditionXx) PxMilliseconds(milliseconds int64) IncrexExpirationPxMilliseconds {
+	c.cs.s = append(c.cs.s, "PX", strconv.FormatInt(milliseconds, 10))
+	return (IncrexExpirationPxMilliseconds)(c)
+}
+
+func (c IncrexConditionXx) ExatTimestamp(timestamp int64) IncrexExpirationExatTimestamp {
+	c.cs.s = append(c.cs.s, "EXAT", strconv.FormatInt(timestamp, 10))
+	return (IncrexExpirationExatTimestamp)(c)
+}
+
+func (c IncrexConditionXx) PxatMillisecondsTimestamp(millisecondsTimestamp int64) IncrexExpirationPxatMillisecondsTimestamp {
+	c.cs.s = append(c.cs.s, "PXAT", strconv.FormatInt(millisecondsTimestamp, 10))
+	return (IncrexExpirationPxatMillisecondsTimestamp)(c)
+}
+
+func (c IncrexConditionXx) Persist() IncrexExpirationPersist {
+	c.cs.s = append(c.cs.s, "PERSIST")
+	return (IncrexExpirationPersist)(c)
+}
+
+func (c IncrexConditionXx) Enx() IncrexEnx {
+	c.cs.s = append(c.cs.s, "ENX")
+	return (IncrexEnx)(c)
+}
+
+func (c IncrexConditionXx) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
 type IncrexEnx Incomplete
 
 func (c IncrexEnx) Build() Completed {
@@ -769,6 +893,16 @@ func (c IncrexExpirationPxatMillisecondsTimestamp) Build() Completed {
 }
 
 type IncrexKey Incomplete
+
+func (c IncrexKey) Nx() IncrexConditionNx {
+	c.cs.s = append(c.cs.s, "NX")
+	return (IncrexConditionNx)(c)
+}
+
+func (c IncrexKey) Xx() IncrexConditionXx {
+	c.cs.s = append(c.cs.s, "XX")
+	return (IncrexConditionXx)(c)
+}
 
 func (c IncrexKey) Byfloat(byfloat float64) IncrexByByfloat {
 	c.cs.s = append(c.cs.s, "BYFLOAT", strconv.FormatFloat(byfloat, 'f', -1, 64))
