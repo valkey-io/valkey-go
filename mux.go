@@ -19,9 +19,9 @@ type dialFn func(ctx context.Context, dst string, opt *ClientOption) (net.Conn, 
 type wireFn func(ctx context.Context) wire
 
 type singleconnect struct {
-	w wire
-	e error
-	g sync.WaitGroup
+	w    wire
+	e    error
+	done chan struct{}
 }
 
 type conn interface {
@@ -162,15 +162,20 @@ func (m *mux) _pipe(ctx context.Context, i uint16) (w wire, err error) {
 
 	m.muxwires[i].mu.Lock()
 	sc := m.muxwires[i].sc
-	if m.muxwires[i].sc == nil {
-		m.muxwires[i].sc = &singleconnect{}
-		m.muxwires[i].sc.g.Add(1)
+	if sc == nil {
+		m.muxwires[i].sc = &singleconnect{done: make(chan struct{})}
 	}
 	m.muxwires[i].mu.Unlock()
 
 	if sc != nil {
-		sc.g.Wait()
-		return sc.w, sc.e
+		select {
+		case <-ctx.Done():
+		case <-sc.done:
+			if ctx.Err() == nil {
+				return sc.w, sc.e
+			}
+		}
+		return nil, ctx.Err()
 	}
 
 	if w = m.muxwires[i].wire.Load().(wire); w == m.init {
@@ -198,13 +203,13 @@ func (m *mux) _pipe(ctx context.Context, i uint16) (w wire, err error) {
 
 	sc.w = w
 	sc.e = err
-	sc.g.Done()
+	close(sc.done)
 
 	return w, err
 }
 
-func (m *mux) pipe(ctx context.Context, i uint16) wire {
-	w, _ := m._pipe(ctx, i)
+func (m *mux) pipe() wire {
+	w, _ := m._pipe(context.Background(), 0)
 	return w // this should never be nil
 }
 
@@ -214,19 +219,19 @@ func (m *mux) Dial() error {
 }
 
 func (m *mux) Info() map[string]ValkeyMessage {
-	return m.pipe(context.Background(), 0).Info()
+	return m.pipe().Info()
 }
 
 func (m *mux) Version() int {
-	return m.pipe(context.Background(), 0).Version()
+	return m.pipe().Version()
 }
 
 func (m *mux) AZ() string {
-	return m.pipe(context.Background(), 0).AZ()
+	return m.pipe().AZ()
 }
 
 func (m *mux) Error() error {
-	return m.pipe(context.Background(), 0).Error()
+	return m.pipe().Error()
 }
 
 func (m *mux) DoStream(ctx context.Context, cmd Completed) ValkeyResultStream {
@@ -329,7 +334,10 @@ func (m *mux) blockingMulti(pool *pool, ctx context.Context, cmd []Completed) (r
 
 func (m *mux) pipeline(ctx context.Context, cmd Completed) (resp ValkeyResult) {
 	slot := slotfn(len(m.muxwires), cmd.Slot(), cmd.NoReply())
-	wire := m.pipe(ctx, slot)
+	wire, err := m._pipe(ctx, slot)
+	if wire == nil {
+		return NewErrorResult(err)
+	}
 	if resp = wire.Do(ctx, cmd); m.isBroken(resp.NonValkeyError(), wire) {
 		m.muxwires[slot].wire.CompareAndSwap(wire, m.init)
 	}
@@ -338,7 +346,10 @@ func (m *mux) pipeline(ctx context.Context, cmd Completed) (resp ValkeyResult) {
 
 func (m *mux) pipelineMulti(ctx context.Context, cmd []Completed) (resp *valkeyresults) {
 	slot := slotfn(len(m.muxwires), cmd[0].Slot(), cmd[0].NoReply())
-	wire := m.pipe(ctx, slot)
+	wire, err := m._pipe(ctx, slot)
+	if wire == nil {
+		return &valkeyresults{s: fillErrs(len(cmd), err)}
+	}
 	resp = wire.DoMulti(ctx, cmd...)
 	for _, r := range resp.s {
 		if m.isBroken(r.NonValkeyError(), wire) {
@@ -351,7 +362,10 @@ func (m *mux) pipelineMulti(ctx context.Context, cmd []Completed) (resp *valkeyr
 
 func (m *mux) DoCache(ctx context.Context, cmd Cacheable, ttl time.Duration) ValkeyResult {
 	slot := cmd.Slot() & uint16(len(m.muxwires)-1)
-	wire := m.pipe(ctx, slot)
+	wire, err := m._pipe(ctx, slot)
+	if wire == nil {
+		return NewErrorResult(err)
+	}
 	resp := wire.DoCache(ctx, cmd, ttl)
 	if m.isBroken(resp.NonValkeyError(), wire) {
 		m.muxwires[slot].wire.CompareAndSwap(wire, m.init)
@@ -409,7 +423,10 @@ func (m *mux) DoMultiCache(ctx context.Context, multi ...CacheableTTL) (results 
 }
 
 func (m *mux) doMultiCache(ctx context.Context, slot uint16, multi []CacheableTTL) (resps *valkeyresults) {
-	wire := m.pipe(ctx, slot)
+	wire, err := m._pipe(ctx, slot)
+	if wire == nil {
+		return &valkeyresults{s: fillErrs(len(multi), err)}
+	}
 	resps = wire.DoMultiCache(ctx, multi...)
 	for _, r := range resps.s {
 		if m.isBroken(r.NonValkeyError(), wire) {
@@ -422,8 +439,11 @@ func (m *mux) doMultiCache(ctx context.Context, slot uint16, multi []CacheableTT
 
 func (m *mux) Receive(ctx context.Context, subscribe Completed, fn func(message PubSubMessage)) error {
 	slot := slotfn(len(m.muxwires), subscribe.Slot(), subscribe.NoReply())
-	wire := m.pipe(ctx, slot)
-	err := wire.Receive(ctx, subscribe, fn)
+	wire, err := m._pipe(ctx, slot)
+	if wire == nil {
+		return err
+	}
+	err = wire.Receive(ctx, subscribe, fn)
 	if m.isBroken(err, wire) {
 		m.muxwires[slot].wire.CompareAndSwap(wire, m.init)
 	}
