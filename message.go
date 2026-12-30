@@ -955,7 +955,7 @@ func (m *ValkeyMessage) AsIntSlice() ([]int64, error) {
 			if s[i], err = strconv.ParseInt(v.string(), 10, 64); err != nil {
 				return nil, err
 			}
-		} else {
+		} else if v.typ == typeInteger || v.typ == typeBool {
 			s[i] = v.intlen
 		}
 	}
@@ -975,7 +975,7 @@ func (m *ValkeyMessage) AsFloatSlice() ([]float64, error) {
 			if s[i], err = util.ToFloat64(v.string()); err != nil {
 				return nil, err
 			}
-		} else {
+		} else if v.typ == typeInteger || v.typ == typeBool {
 			s[i] = float64(v.intlen)
 		}
 	}
