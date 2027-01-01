@@ -827,7 +827,19 @@ func (c ScriptDebug) No() ScriptDebugModeNo {
 	return (ScriptDebugModeNo)(c)
 }
 
+type ScriptDebugEngine Incomplete
+
+func (c ScriptDebugEngine) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
 type ScriptDebugModeNo Incomplete
+
+func (c ScriptDebugModeNo) Engine(engine string) ScriptDebugEngine {
+	c.cs.s = append(c.cs.s, engine)
+	return (ScriptDebugEngine)(c)
+}
 
 func (c ScriptDebugModeNo) Build() Completed {
 	c.cs.Build()
@@ -836,12 +848,22 @@ func (c ScriptDebugModeNo) Build() Completed {
 
 type ScriptDebugModeSync Incomplete
 
+func (c ScriptDebugModeSync) Engine(engine string) ScriptDebugEngine {
+	c.cs.s = append(c.cs.s, engine)
+	return (ScriptDebugEngine)(c)
+}
+
 func (c ScriptDebugModeSync) Build() Completed {
 	c.cs.Build()
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
 
 type ScriptDebugModeYes Incomplete
+
+func (c ScriptDebugModeYes) Engine(engine string) ScriptDebugEngine {
+	c.cs.s = append(c.cs.s, engine)
+	return (ScriptDebugEngine)(c)
+}
 
 func (c ScriptDebugModeYes) Build() Completed {
 	c.cs.Build()
