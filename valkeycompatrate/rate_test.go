@@ -300,6 +300,29 @@ var _ = Describe("Valkeycompatrate", func() {
 			Expect(res.ResetAfter).To(BeNumerically("~", 999*time.Millisecond, 60*time.Millisecond))
 		})
 
+		It("preserves fractional refill progress on partial AllowAtMost grants", func() {
+			// 90 minutes of debt at 2/hour leaves 1.5 tokens at 1/hour.
+			res, err := limiter.AllowN(ctx, testID, valkeycompatrate.Limit{Rate: 2, Period: time.Hour, Burst: 3}, 3)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(res.Allowed).To(Equal(3))
+
+			limit := valkeycompatrate.Limit{Rate: 1, Period: time.Hour, Burst: 3}
+
+			// Only 1 whole token is granted; the half token stays credited.
+			res, err = limiter.AllowAtMost(ctx, testID, limit, 3)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(res.Allowed).To(Equal(1))
+			Expect(res.Remaining).To(Equal(0))
+			Expect(res.RetryAfter).To(Equal(time.Duration(-1)))
+			Expect(res.ResetAfter).To(BeNumerically("~", 150*time.Minute, time.Minute))
+
+			// The next token is half an interval away, not a full one.
+			res, err = limiter.Allow(ctx, testID, limit)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(res.Allowed).To(Equal(0))
+			Expect(res.RetryAfter).To(BeNumerically("~", 30*time.Minute, time.Minute))
+		})
+
 		It("peeks without consumption when increment is zero in AllowAtMost", func() {
 			limit := valkeycompatrate.PerSecond(10)
 

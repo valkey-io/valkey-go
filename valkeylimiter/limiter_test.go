@@ -1112,6 +1112,36 @@ var _ = Describe("RateLimiter", func() {
 			Expect(res5.Remaining).To(Equal(int64(9)))
 			Expect(res5.Granted).To(Equal(int64(1)))
 		})
+
+		It("preserves fractional refill progress on partial AllowAtMost grants", func() {
+			limiter := getLiveRateLimiter(1, time.Hour, 3)
+			if limiter == nil {
+				Skip("cannot connect to live Valkey/Redis instance")
+			}
+			defer limiter.Close()
+
+			ctx := context.Background()
+			testId := fmt.Sprintf("user-partial-frac-%d", time.Now().UnixNano())
+			defer func() { _ = limiter.Reset(ctx, testId) }()
+
+			// 90 minutes of debt at 2/hour leaves 1.5 tokens at 1/hour.
+			res1, err := limiter.AllowN(ctx, testId, 3, valkeylimiter.WithCustomRateLimitAndBurst(2, time.Hour, 3))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(res1.Granted).To(Equal(int64(3)))
+
+			// Only 1 whole token is granted; the half token stays credited.
+			res2, err := limiter.AllowAtMost(ctx, testId, 3)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(res2.Granted).To(Equal(int64(1)))
+			Expect(res2.Remaining).To(Equal(int64(0)))
+			Expect(res2.ResetAfter).To(BeNumerically("~", 150*time.Minute, time.Minute))
+
+			// The next token is half an interval away, not a full one.
+			res3, err := limiter.Allow(ctx, testId)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(res3.Allowed).To(BeFalse())
+			Expect(res3.RetryAfter).To(BeNumerically("~", 30*time.Minute, time.Minute))
+		})
 	})
 
 	Describe("High Concurrency Contention", func() {

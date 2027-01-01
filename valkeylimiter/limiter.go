@@ -706,8 +706,9 @@ tat = math.max(tat, now)
 
 local diff = burst_offset - (tat - now)
 local remaining = diff / emission_interval
+local available = math.floor(remaining + 1e-9)
 
-if remaining < 1 then
+if available < 1 then
   local reset_after = tat - now
   local retry_after = emission_interval - diff
   return {
@@ -718,11 +719,11 @@ if remaining < 1 then
   }
 end
 
-if remaining < cost then
-  cost = remaining
+if available < cost then
+  cost = available
   remaining = 0
 else
-  remaining = remaining - cost
+  remaining = available - cost
 end
 
 local increment = emission_interval * cost
@@ -735,7 +736,7 @@ end
 
 return {
   cost,
-  math.floor(remaining + 1e-9),
+  remaining,
   tostring(-1),
   tostring(reset_after),
 }
