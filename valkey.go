@@ -36,6 +36,10 @@ const (
 	// This provides context cancellation support even when the buffer is full
 	// but is slower than QueueTypeRing and requires more memory
 	queueTypeFlowBuffer = "flowbuffer"
+	// queueTypeAdaptive uses a bounded chunked queue that starts small (32 slots)
+	// and grows/shrinks on demand up to 2^RingScaleEachConn while honoring ctx.Done()
+	// when full.
+	queueTypeAdaptive = "adaptive"
 )
 
 var (
