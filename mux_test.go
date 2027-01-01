@@ -67,13 +67,13 @@ func TestNewMuxDailErr(t *testing.T) {
 	if c != 1 {
 		t.Fatalf("dialFn not called")
 	}
-	if w := m.pipe(context.Background(), 0); w != m.dead { // c = 2
+	if w := m.pipe(); w != m.dead { // c = 2
 		t.Fatalf("unexpected wire %v", w)
 	}
 	ctx2, cancel2 := context.WithTimeout(context.Background(), time.Millisecond)
 	defer cancel2()
-	if w := m.pipe(ctx2, 0); w != m.dead {
-		t.Fatalf("unexpected wire %v", w)
+	if w, err := m._pipe(ctx2, 0); w != m.dead || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got wire %v, error %v, want dead wire and deadline exceeded", w, err)
 	}
 	if err := m.Dial(); err != e { // c = 3
 		t.Fatalf("unexpected return %v", err)
