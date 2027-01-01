@@ -5198,6 +5198,61 @@ func TestClusterClientErr(t *testing.T) {
 		}
 	})
 
+	t.Run("DoMulti transactions not resent on connection error", func(t *testing.T) {
+		var count int64
+		client, err := newClusterClient(
+			&ClientOption{InitAddress: []string{":0"}},
+			func(dst string, opt *ClientOption) conn {
+				return &mockConn{DoFn: func(cmd Completed) ValkeyResult {
+					return slotsMultiResp
+				}, DoMultiFn: func(multi ...Completed) *valkeyresults {
+					switch atomic.AddInt64(&count, 1) {
+					case 1: // the connection broke after MULTI's +OK, so EXEC may have run already.
+						return &valkeyresults{s: []ValkeyResult{
+							NewResult(strmsg('+', "OK"), nil),
+							NewErrorResult(io.ErrUnexpectedEOF),
+							NewErrorResult(io.ErrUnexpectedEOF),
+							NewErrorResult(io.ErrUnexpectedEOF),
+						}}
+					case 2: // a resend would run the transaction again.
+						return &valkeyresults{s: []ValkeyResult{
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('+', "QUEUED"), nil),
+							NewResult(strmsg('+', "QUEUED"), nil),
+							NewResult(slicemsg('*', []ValkeyMessage{
+								strmsg('+', "1"),
+								strmsg('+', "OK"),
+							}), nil),
+						}}
+					}
+					return nil
+				}}
+			},
+			newRetryer(defaultRetryDelayFn),
+		)
+		if err != nil {
+			t.Fatalf("unexpected err %v", err)
+		}
+		resps := client.DoMulti(
+			context.Background(),
+			client.B().Multi().Build(),
+			client.B().Get().Key("1{t}").Build(),
+			client.B().Set().Key("2{t}").Value("2").Build(),
+			client.B().Exec().Build(),
+		)
+		if v := atomic.LoadInt64(&count); v != 1 {
+			t.Fatalf("unexpected DoMulti count %v, the transaction must not be resent", v)
+		}
+		if v, err := resps[0].ToString(); err != nil || v != "OK" {
+			t.Fatalf("unexpected resp %v %v", v, err)
+		}
+		for i := 1; i < len(resps); i++ {
+			if err := resps[i].Error(); err != io.ErrUnexpectedEOF {
+				t.Fatalf("unexpected resps[%d] err %v", i, err)
+			}
+		}
+	})
+
 	t.Run("slot moved DoMulti (multi)", func(t *testing.T) {
 		var count int64
 		client, err := newClusterClient(
@@ -12144,7 +12199,8 @@ func TestClusterDoMultiTransactionNeverGoesToReplica(t *testing.T) {
 			out := make([]ValkeyResult, len(multi))
 			for i, cmd := range multi {
 				if n == 1 && strings.Join(cmd.Commands(), " ") == "GET {t}k" {
-					out[i] = NewErrorResult(errors.New("read: connection reset by peer"))
+					// Valkey aborts the transaction when it rejects a command in it, so the span can be resent.
+					out[i] = NewResult(strmsg('-', "LOADING Valkey is loading the dataset in memory"), nil)
 				} else {
 					out[i] = NewResult(strmsg('+', "OK"), nil)
 				}

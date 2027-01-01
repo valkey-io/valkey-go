@@ -1124,7 +1124,9 @@ func (c *clusterClient) doresultfn(
 				}
 				for ei = i; ei < len(commands) && !isMulti(commands[ei]) && !isExec(commands[ei]); ei++ {
 				}
-				if mi >= 0 && ei < len(commands) && isMulti(commands[mi]) && isExec(commands[ei]) && resps[mi].val.string() == ok { // a transaction is found.
+				// Valkey aborts a transaction when it rejects a command in it, such as with MOVED or TRYAGAIN, so the transaction can be resent.
+				// After a client-side error, such as a broken connection, EXEC may have run already, so the transaction is not resent.
+				if mi >= 0 && ei < len(commands) && isMulti(commands[mi]) && isExec(commands[ei]) && resps[mi].val.string() == ok && resp.NonValkeyError() == nil { // a transaction is found and can be resent.
 					mu.Lock()
 					retries.Redirects++
 					nr := retries.m[nc]
@@ -1148,7 +1150,7 @@ func (c *clusterClient) doresultfn(
 				}
 			}
 			if hasInit && mi < i && i < ei && mi >= 0 && isMulti(commands[mi]) {
-				continue // the current cmd is in the processed transaction and has been added to the retries.
+				continue // the current cmd is in the processed transaction, which has been added to the retries or is not resent.
 			}
 			mu.Lock()
 			if mode != RedirectRetry {
