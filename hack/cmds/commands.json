@@ -1393,6 +1393,27 @@
     "since": "3.0.0",
     "group": "cluster"
   },
+  "CLUSTER FLUSHSLOT": {
+    "summary": "Removes all keys from the target slot",
+    "complexity": "O(N) where N is the number of keys in the target slot",
+    "arguments": [
+      {
+        "name": "slot",
+        "type": "integer"
+      },
+      {
+        "name": "async",
+        "type": "enum",
+        "enum": [
+          "ASYNC",
+          "SYNC"
+        ],
+        "optional": true
+      }
+    ],
+    "since": "9.0.0",
+    "group": "cluster"
+  },
   "CLUSTER FLUSHSLOTS": {
     "summary": "Delete a node's own slots information",
     "complexity": "O(1)",
@@ -1476,6 +1497,12 @@
             "command": "NODE",
             "name": "node-id",
             "type": "string"
+          },
+          {
+            "command": "AUTH",
+            "name": ["username", "password"],
+            "type": ["string", "string"],
+            "optional": true
           }
         ]
       }
@@ -1539,8 +1566,30 @@
     "complexity": "O(1)",
     "arguments": [
       {
-        "name": "node-id",
-        "type": "string"
+        "name": "args",
+        "type": "oneof",
+        "arguments": [
+          {
+            "name": "node-id",
+            "type": "string"
+          },
+          {
+            "name": "no-one",
+            "type": "block",
+            "arguments": [
+              {
+                "name": "no",
+                "type": "pure-token",
+                "token": "NO"
+              },
+              {
+                "name": "one",
+                "type": "pure-token",
+                "token": "ONE"
+              }
+            ]
+          }
+        ]
       }
     ],
     "since": "3.0.0",

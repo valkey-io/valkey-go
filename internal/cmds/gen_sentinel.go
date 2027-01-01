@@ -15,7 +15,19 @@ func (c SentinelFailover) Master(master string) SentinelFailoverMaster {
 	return (SentinelFailoverMaster)(c)
 }
 
+type SentinelFailoverCoordinated Incomplete
+
+func (c SentinelFailoverCoordinated) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
 type SentinelFailoverMaster Incomplete
+
+func (c SentinelFailoverMaster) Coordinated() SentinelFailoverCoordinated {
+	c.cs.s = append(c.cs.s, "COORDINATED")
+	return (SentinelFailoverCoordinated)(c)
+}
 
 func (c SentinelFailoverMaster) Build() Completed {
 	c.cs.Build()

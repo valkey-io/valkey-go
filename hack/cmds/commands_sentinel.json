@@ -22,6 +22,10 @@
       {
         "name": "master",
         "type": "string"
+      },
+      {
+        "command": "COORDINATED",
+        "optional": true
       }
     ],
     "group": "sentinel"

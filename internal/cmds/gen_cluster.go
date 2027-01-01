@@ -226,6 +226,50 @@ func (c ClusterFailoverOptionsTakeover) Build() Completed {
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
 
+type ClusterFlushslot Incomplete
+
+func (b Builder) ClusterFlushslot() (c ClusterFlushslot) {
+	c = ClusterFlushslot{cs: get(), ks: b.ks}
+	c.cs.s = append(c.cs.s, "CLUSTER", "FLUSHSLOT")
+	return c
+}
+
+func (c ClusterFlushslot) Slot(slot int64) ClusterFlushslotSlot {
+	c.cs.s = append(c.cs.s, strconv.FormatInt(slot, 10))
+	return (ClusterFlushslotSlot)(c)
+}
+
+type ClusterFlushslotAsync Incomplete
+
+func (c ClusterFlushslotAsync) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type ClusterFlushslotAsyncSync Incomplete
+
+func (c ClusterFlushslotAsyncSync) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type ClusterFlushslotSlot Incomplete
+
+func (c ClusterFlushslotSlot) Async() ClusterFlushslotAsync {
+	c.cs.s = append(c.cs.s, "ASYNC")
+	return (ClusterFlushslotAsync)(c)
+}
+
+func (c ClusterFlushslotSlot) Sync() ClusterFlushslotAsyncSync {
+	c.cs.s = append(c.cs.s, "SYNC")
+	return (ClusterFlushslotAsyncSync)(c)
+}
+
+func (c ClusterFlushslotSlot) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
 type ClusterFlushslots Incomplete
 
 func (b Builder) ClusterFlushslots() (c ClusterFlushslots) {
@@ -397,7 +441,24 @@ func (c ClusterMigrateslots) Slotsrange() ClusterMigrateslotsSlotMigrationSpecSl
 	return (ClusterMigrateslotsSlotMigrationSpecSlotsrange)(c)
 }
 
+type ClusterMigrateslotsSlotMigrationSpecAuth Incomplete
+
+func (c ClusterMigrateslotsSlotMigrationSpecAuth) Slotsrange() ClusterMigrateslotsSlotMigrationSpecSlotsrange {
+	c.cs.s = append(c.cs.s, "SLOTSRANGE")
+	return (ClusterMigrateslotsSlotMigrationSpecSlotsrange)(c)
+}
+
+func (c ClusterMigrateslotsSlotMigrationSpecAuth) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
 type ClusterMigrateslotsSlotMigrationSpecNode Incomplete
+
+func (c ClusterMigrateslotsSlotMigrationSpecNode) Auth(username string, password string) ClusterMigrateslotsSlotMigrationSpecAuth {
+	c.cs.s = append(c.cs.s, "AUTH", username, password)
+	return (ClusterMigrateslotsSlotMigrationSpecAuth)(c)
+}
 
 func (c ClusterMigrateslotsSlotMigrationSpecNode) Slotsrange() ClusterMigrateslotsSlotMigrationSpecSlotsrange {
 	c.cs.s = append(c.cs.s, "SLOTSRANGE")
@@ -488,14 +549,33 @@ func (b Builder) ClusterReplicate() (c ClusterReplicate) {
 	return c
 }
 
-func (c ClusterReplicate) NodeId(nodeId string) ClusterReplicateNodeId {
+func (c ClusterReplicate) NodeId(nodeId string) ClusterReplicateArgsNodeId {
 	c.cs.s = append(c.cs.s, nodeId)
-	return (ClusterReplicateNodeId)(c)
+	return (ClusterReplicateArgsNodeId)(c)
 }
 
-type ClusterReplicateNodeId Incomplete
+func (c ClusterReplicate) No() ClusterReplicateArgsNoOneNo {
+	c.cs.s = append(c.cs.s, "NO")
+	return (ClusterReplicateArgsNoOneNo)(c)
+}
 
-func (c ClusterReplicateNodeId) Build() Completed {
+type ClusterReplicateArgsNoOneNo Incomplete
+
+func (c ClusterReplicateArgsNoOneNo) One() ClusterReplicateArgsNoOneOne {
+	c.cs.s = append(c.cs.s, "ONE")
+	return (ClusterReplicateArgsNoOneOne)(c)
+}
+
+type ClusterReplicateArgsNoOneOne Incomplete
+
+func (c ClusterReplicateArgsNoOneOne) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type ClusterReplicateArgsNodeId Incomplete
+
+func (c ClusterReplicateArgsNodeId) Build() Completed {
 	c.cs.Build()
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
