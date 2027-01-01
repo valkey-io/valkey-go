@@ -32,6 +32,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -714,7 +715,8 @@ func (cmd *SliceCmd) from(res valkey.ValkeyResult) {
 // otherwise each element that ToString can read is kept as a string. Elements that are
 // not decoded are left nil.
 func newSliceCmd(res valkey.ValkeyResult, typed bool, keys ...string) *SliceCmd {
-	cmd := &SliceCmd{keys: keys, json: typed}
+	// Scan needs the original MGET key or HMGET field order even if the caller reuses the slice.
+	cmd := &SliceCmd{keys: slices.Clone(keys), json: typed}
 	cmd.from(res)
 	return cmd
 }
