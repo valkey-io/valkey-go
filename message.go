@@ -80,10 +80,21 @@ func (r *ValkeyError) IsNil() bool {
 	return r.typ == typeNull
 }
 
+// redirectAddr returns the address field of a redirect error message. It
+// reports false when the message has fewer fields than expected instead of
+// panicking on an out-of-range index.
+func redirectAddr(s string, field int) (string, bool) {
+	parts := strings.Fields(s)
+	if len(parts) <= field {
+		return "", false
+	}
+	return fixIPv6HostPort(parts[field]), true
+}
+
 // IsMoved checks if it is a valkey MOVED message and returns the moved address.
 func (r *ValkeyError) IsMoved() (addr string, ok bool) {
 	if ok = strings.HasPrefix(r.string(), "MOVED"); ok {
-		addr = fixIPv6HostPort(strings.Split(r.string(), " ")[2])
+		addr, ok = redirectAddr(r.string(), 2)
 	}
 	return
 }
@@ -91,7 +102,7 @@ func (r *ValkeyError) IsMoved() (addr string, ok bool) {
 // IsAsk checks if it is a valkey ASK message and returns ask address.
 func (r *ValkeyError) IsAsk() (addr string, ok bool) {
 	if ok = strings.HasPrefix(r.string(), "ASK"); ok {
-		addr = fixIPv6HostPort(strings.Split(r.string(), " ")[2])
+		addr, ok = redirectAddr(r.string(), 2)
 	}
 	return
 }
@@ -99,7 +110,7 @@ func (r *ValkeyError) IsAsk() (addr string, ok bool) {
 // IsRedirect checks if it is a valkey REDIRECT message and returns redirect address.
 func (r *ValkeyError) IsRedirect() (addr string, ok bool) {
 	if ok = strings.HasPrefix(r.string(), "REDIRECT"); ok {
-		addr = fixIPv6HostPort(strings.Split(r.string(), " ")[1])
+		addr, ok = redirectAddr(r.string(), 1)
 	}
 	return
 }
