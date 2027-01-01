@@ -241,6 +241,24 @@ func TestCompleted_IsUnsub(t *testing.T) {
 	}
 }
 
+func TestCompleted_PingAfter(t *testing.T) {
+	if cmd := NewCompleted([]string{"AUTH", "u", "p"}); cmd.PingAfter() {
+		t.Fatalf("should not be followed by a ping")
+	}
+	if cmd := NewPingAfterCompleted([]string{"AUTH", "u", "p"}); !cmd.PingAfter() || cmd.IsUnsub() || cmd.NoReply() {
+		t.Fatalf("should be followed by a ping, and be neither unsub nor no reply command")
+	} else if cs := cmd.Commands(); len(cs) != 3 || cs[0] != "AUTH" || cs[1] != "u" || cs[2] != "p" {
+		t.Fatalf("unexpected commands %v", cs)
+	}
+	builder := NewBuilder(InitSlot)
+	if cmd := builder.Subscribe().Channel("").Build(); cmd.PingAfter() {
+		t.Fatalf("should not be followed by a ping")
+	}
+	if cmd := builder.Unsubscribe().Channel("").Build(); !cmd.PingAfter() {
+		t.Fatalf("should be followed by a ping")
+	}
+}
+
 func TestComplete_IsReadOnly(t *testing.T) {
 	if cmd := NewCompleted([]string{"a", "b"}); cmd.IsReadOnly() {
 		t.Fatalf("should not be no readonly command")
