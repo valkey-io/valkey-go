@@ -588,10 +588,12 @@ func TestSlidingBloomFilterConcurrentRotation(t *testing.T) {
 	windowDuration := time.Second
 	numClients := 10
 
-	// Create multiple bloom filter instances
+	// Create multiple bloom filter instances. The clients below add thousands of keys per
+	// window, so size the filter well above that: a full filter reports keys it doesn't hold,
+	// which keeps the initial keys "present" after they have rotated out.
 	filters := make([]BloomFilter, numClients)
 	for i := 0; i < numClients; i++ {
-		bf, err := NewSlidingBloomFilter(client, "test", 1000, 0.01, windowDuration)
+		bf, err := NewSlidingBloomFilter(client, "test", 100000, 0.01, windowDuration)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -612,7 +614,7 @@ func TestSlidingBloomFilterConcurrentRotation(t *testing.T) {
 
 	// Run concurrent operations
 	var wg sync.WaitGroup
-	errChan := make(chan error, numClients)
+	errChan := make(chan error, numClients+1)
 
 	// Run client operations
 	for i := 0; i < numClients; i++ {
@@ -649,12 +651,15 @@ func TestSlidingBloomFilterConcurrentRotation(t *testing.T) {
 		}(i)
 	}
 
+	// The filter rotates every half window. Add the new keys between the first two rotations,
+	// clear of both, so they outlive the initial keys by half a window.
 	newKeys := []string{"new1", "new2", "new3"}
+	wg.Add(1)
 	go func() {
-		time.Sleep(windowDuration / 2)
-		err = filters[0].AddMulti(ctx, newKeys)
-		if err != nil {
-			panic(err)
+		defer wg.Done()
+		time.Sleep(windowDuration * 3 / 4)
+		if err := filters[0].AddMulti(ctx, newKeys); err != nil {
+			errChan <- fmt.Errorf("add new keys: %w", err)
 		}
 	}()
 

@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -661,16 +662,34 @@ func TestLocker_WithContext_MissingPeers(t *testing.T) {
 			locker.mu.RLock()
 			g := locker.gates[lck]
 			locker.mu.RUnlock()
+			var releasing atomic.Bool
 			var wg sync.WaitGroup
 			for range 100 {
 				wg.Add(1)
 				go func() {
-					if _, _, err := locker.WithContext(ctx, lck); !errors.Is(err, context.Canceled) {
+					defer wg.Done()
+					lctx, lcancel, err := locker.WithContext(ctx, lck)
+					if err == nil {
+						// A waiter can take the lock in the moment cancel() releases it; the
+						// lock's context, derived from ctx, then ends too. Getting here while
+						// releasing is still false means the waiter took the lock from a live
+						// holder. The check can't see when the lock was taken, so a waiter that
+						// is slow to get here can still slip past it.
+						if !releasing.Load() {
+							t.Error("got the lock while the holder still had it")
+						}
+						select {
+						case <-lctx.Done():
+						case <-time.After(10 * time.Second):
+							t.Error("the lock's context didn't end after its parent was canceled")
+						}
+						lcancel()
+					} else if !errors.Is(err, context.Canceled) {
 						t.Error(err)
 					}
-					wg.Done()
 				}()
 			}
+			releasing.Store(true)
 			cancel()
 			select {
 			case g.ch <- struct{}{}:
