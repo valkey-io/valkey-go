@@ -40,7 +40,10 @@ type LockerOption struct {
 
 // Locker is the interface of valkeylock
 type Locker interface {
-	// WithContext acquires a distributed valkey lock by name by waiting for it. It may return ErrLockerClosed.
+	// WithContext acquires a distributed valkey lock by name by waiting for it.
+	// It may return ErrLockerClosed or a non-retryable server error (such as missing Lua scripting engine,
+	// unknown command, NOSCRIPT, NOPERM, NOAUTH, or WRONGPASS; note NOAUTH/WRONGPASS fail immediately rather
+	// than waiting for a pending background AuthCredentialsFn refresh).
 	WithContext(ctx context.Context, name string) (context.Context, context.CancelFunc, error)
 	// TryWithContext tries to acquire a distributed valkey lock by name without waiting. It may return ErrNotLocked.
 	TryWithContext(ctx context.Context, name string) (context.Context, context.CancelFunc, error)
@@ -272,7 +275,8 @@ func (m *locker) try(ctx context.Context, cancel context.CancelFunc, name string
 
 	done := make(chan struct{})
 	monitoring := func(err error, key string, deadline time.Time, csc chan struct{}) {
-		if err == nil {
+		acquired := err == nil
+		if acquired {
 			for timer := time.NewTimer(m.interval); err == nil; {
 				select {
 				case <-ctx.Done():
@@ -291,7 +295,7 @@ func (m *locker) try(ctx context.Context, cancel context.CancelFunc, name string
 				}
 			}
 		}
-		if !errors.Is(err, ErrNotLocked) {
+		if !errors.Is(err, ErrNotLocked) && (acquired || !isFatalServerErr(err)) {
 			_ = m.script(context.Background(), delkey, key, val, deadline)
 		}
 		if released := atomic.AddInt32(&released, 1); released >= m.majority {
@@ -316,12 +320,12 @@ func (m *locker) try(ctx context.Context, cancel context.CancelFunc, name string
 		}
 	}
 
-	acquire := func(err error, key string, ch chan struct{}, force bool) error {
+	acquire := func(err error, key string, ch chan struct{}, force, count bool) error {
 		select {
 		case <-ch:
 		default:
 		}
-		if !errors.Is(err, ErrNotLocked) {
+		if !errors.Is(err, ErrNotLocked) && !isFatalServerErr(err) {
 			if err = m.acquire(ctx, key, val, duration, deadline, force); force && err == nil {
 				m.mu.RLock()
 				if m.gates != nil {
@@ -333,22 +337,26 @@ func (m *locker) try(ctx context.Context, cancel context.CancelFunc, name string
 				m.mu.RUnlock()
 			}
 		}
+		// Update quorum counters before spawning monitoring so KeyMajority == 1 cannot race with removegate.
+		if count {
+			if err == nil {
+				atomic.AddInt32(&acquired, 1)
+			} else {
+				atomic.AddInt32(&failures, 1)
+			}
+		}
 		go monitoring(err, key, deadline, ch)
 		return err
 	}
 
 	var i int32
 	for ; atomic.LoadInt32(&acquired) < m.majority && atomic.LoadInt32(&failures) < m.majority; i++ {
-		if err = acquire(err, keyname(m.prefix, name, i), g.csc[i], force); err == nil {
-			atomic.AddInt32(&acquired, 1)
-		} else {
-			atomic.AddInt32(&failures, 1)
-		}
+		err = acquire(err, keyname(m.prefix, name, i), g.csc[i], force, true)
 	}
 	if i < m.totalcnt {
 		go func(i int32, err error) {
 			for ; i < m.totalcnt; i++ {
-				err = acquire(err, keyname(m.prefix, name, i), g.csc[i], force)
+				err = acquire(err, keyname(m.prefix, name, i), g.csc[i], force, false)
 			}
 		}(i, err)
 	}
@@ -396,6 +404,10 @@ func (m *locker) WithContext(src context.Context, name string) (context.Context,
 		ctx, cancel := context.WithCancel(src)
 		if cancel, err := m.try(ctx, cancel, name, g, false); err == nil {
 			return ctx, cancel, nil
+		} else if isFatalServerErr(err) {
+			m.removegate(g, name)
+			cancel()
+			return nil, nil, err
 		}
 		cancel()
 		var timeout <-chan time.Time
@@ -413,6 +425,21 @@ func (m *locker) WithContext(src context.Context, name string) (context.Context,
 		g.w--
 		m.mu.Unlock()
 	}
+}
+
+func isFatalServerErr(err error) bool {
+	re, ok := valkey.IsValkeyErr(err)
+	if !ok {
+		return false
+	}
+	if re.IsNoPerm() || re.IsNoScript() {
+		return true
+	}
+	msg := re.Error()
+	return strings.Contains(msg, "Could not find scripting engine") ||
+		strings.HasPrefix(msg, "unknown command") ||
+		strings.HasPrefix(msg, "NOAUTH") ||
+		strings.HasPrefix(msg, "WRONGPASS")
 }
 
 func (m *locker) Client() valkey.Client {
