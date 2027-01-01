@@ -1866,9 +1866,20 @@ func (p *pipe) DoMultiCache(ctx context.Context, multi ...CacheableTTL) *valkeyr
 			}
 		}
 	} else {
+		fb := flightsp.Get(len(multi), len(multi))
 		for i, ct := range multi {
-			ck, cc := cmds.CacheKey(ct.Cmd)
-			v, entry := p.cache.Flight(ck, cc, ct.TTL, now)
+			fb.reqs[i].Key, fb.reqs[i].Cmd = cmds.CacheKey(ct.Cmd)
+			fb.reqs[i].TTL = ct.TTL
+		}
+		if cache, ok := p.cache.(BatchedCacheStore); ok {
+			cache.Flights(now, fb.reqs, fb.resps)
+		} else {
+			for i, r := range fb.reqs {
+				fb.resps[i].Value, fb.resps[i].Entry = p.cache.Flight(r.Key, r.Cmd, r.TTL, now)
+			}
+		}
+		for i, ct := range multi {
+			v, entry := fb.resps[i].Value, fb.resps[i].Entry
 			if v.typ != 0 { // cache hit for one key
 				results.s[i] = NewResult(v, nil)
 				continue
@@ -1880,10 +1891,12 @@ func (p *pipe) DoMultiCache(ctx context.Context, multi ...CacheableTTL) *valkeyr
 			if skipMultiExec {
 				missing = append(missing, p.optInCmd(), Completed(ct.Cmd))
 			} else {
+				ck, _ := cmds.CacheKey(ct.Cmd) // from the command, as fb.reqs may have been written to by the store
 				cmds.ClearStaticTTL(&ct.Cmd)
 				missing = append(missing, p.optInCmd(), cmds.MultiCmd, cmds.NewCompleted([]string{"PTTL", ck}), Completed(ct.Cmd), cmds.ExecCmd)
 			}
 		}
+		flightsp.Put(fb)
 	}
 
 	var resp *valkeyresults
