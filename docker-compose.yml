@@ -27,6 +27,10 @@ services:
     image: redislabs/redisearch:2.8.4
     ports:
       - "6377:6379"
+  valkey-bundle:
+    image: valkey/valkey-bundle:9.2-alpine
+    ports:
+      - "6384:6379"
   compat:
     image: redis/redis-stack:7.4.0-v0
     ports:

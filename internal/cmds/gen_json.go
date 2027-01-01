@@ -361,6 +361,68 @@ func (c JsonClearPath) Build() Completed {
 	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
 }
 
+type JsonDebugDepth Incomplete
+
+func (b Builder) JsonDebugDepth() (c JsonDebugDepth) {
+	c = JsonDebugDepth{cs: get(), ks: b.ks, cf: int16(readonly)}
+	c.cs.s = append(c.cs.s, "JSON.DEBUG", "DEPTH")
+	return c
+}
+
+func (c JsonDebugDepth) Key(key string) JsonDebugDepthKey {
+	if c.ks&NoSlot == NoSlot {
+		c.ks = NoSlot | slot(key)
+	} else {
+		c.ks = check(c.ks, slot(key))
+	}
+	c.cs.s = append(c.cs.s, key)
+	return (JsonDebugDepthKey)(c)
+}
+
+type JsonDebugDepthKey Incomplete
+
+func (c JsonDebugDepthKey) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type JsonDebugFields Incomplete
+
+func (b Builder) JsonDebugFields() (c JsonDebugFields) {
+	c = JsonDebugFields{cs: get(), ks: b.ks, cf: int16(readonly)}
+	c.cs.s = append(c.cs.s, "JSON.DEBUG", "FIELDS")
+	return c
+}
+
+func (c JsonDebugFields) Key(key string) JsonDebugFieldsKey {
+	if c.ks&NoSlot == NoSlot {
+		c.ks = NoSlot | slot(key)
+	} else {
+		c.ks = check(c.ks, slot(key))
+	}
+	c.cs.s = append(c.cs.s, key)
+	return (JsonDebugFieldsKey)(c)
+}
+
+type JsonDebugFieldsKey Incomplete
+
+func (c JsonDebugFieldsKey) Path(path string) JsonDebugFieldsPath {
+	c.cs.s = append(c.cs.s, path)
+	return (JsonDebugFieldsPath)(c)
+}
+
+func (c JsonDebugFieldsKey) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
+type JsonDebugFieldsPath Incomplete
+
+func (c JsonDebugFieldsPath) Build() Completed {
+	c.cs.Build()
+	return Completed{cs: c.cs, cf: uint16(c.cf), ks: c.ks}
+}
+
 type JsonDebugHelp Incomplete
 
 func (b Builder) JsonDebugHelp() (c JsonDebugHelp) {
