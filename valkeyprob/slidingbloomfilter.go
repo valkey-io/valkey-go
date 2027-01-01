@@ -328,7 +328,6 @@ func (s *slidingBloomFilter) AddMulti(ctx context.Context, keys []string) error 
 	}
 
 	buf := bytesPool.Get(0, len(keys)*int(s.hashIterations)*8)
-	defer bytesPool.Put(buf)
 
 	indexes := s.indexes(keys, &buf.s)
 
@@ -338,6 +337,9 @@ func (s *slidingBloomFilter) AddMulti(ctx context.Context, keys []string) error 
 	args = append(args, indexes...)
 
 	resp := s.addMultiScript.Exec(ctx, s.client, s.addMultiKeys, args)
+	if resp.NonValkeyError() == nil { // an aborted cmd may still be queued in the pipe
+		bytesPool.Put(buf)
+	}
 	return resp.Error()
 }
 
@@ -371,7 +373,6 @@ func (s *slidingBloomFilter) ExistsMulti(ctx context.Context, keys []string) ([]
 	}
 
 	buf := bytesPool.Get(0, len(keys)*int(s.hashIterations)*8)
-	defer bytesPool.Put(buf)
 
 	indexes := s.indexes(keys, &buf.s)
 
@@ -381,6 +382,9 @@ func (s *slidingBloomFilter) ExistsMulti(ctx context.Context, keys []string) ([]
 	args = append(args, indexes...)
 
 	resp := s.existsMultiScript.Exec(ctx, s.client, s.existsMultiKeys, args)
+	if resp.NonValkeyError() == nil { // an aborted cmd may still be queued in the pipe
+		bytesPool.Put(buf)
+	}
 	if resp.Error() != nil {
 		return nil, resp.Error()
 	}

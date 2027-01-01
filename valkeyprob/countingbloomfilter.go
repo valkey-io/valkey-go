@@ -232,7 +232,6 @@ func (f *countingBloomFilter) AddMulti(ctx context.Context, keys []string) error
 	}
 
 	buf := bytesPool.Get(0, len(keys)*int(f.hashIterations)*8)
-	defer bytesPool.Put(buf)
 
 	indexes := f.indexes(keys, &buf.s)
 
@@ -241,6 +240,9 @@ func (f *countingBloomFilter) AddMulti(ctx context.Context, keys []string) error
 	args = append(args, indexes...)
 
 	resp := f.addMultiScript.Exec(ctx, f.client, f.addMultiKeys, args)
+	if resp.NonValkeyError() == nil { // an aborted cmd may still be queued in the pipe
+		bytesPool.Put(buf)
+	}
 	return resp.Error()
 }
 
@@ -273,7 +275,6 @@ func (f *countingBloomFilter) ExistsMulti(ctx context.Context, keys []string) ([
 	}
 
 	buf := bytesPool.Get(0, len(keys)*int(f.hashIterations)*8)
-	defer bytesPool.Put(buf)
 
 	indexes := f.indexes(keys, &buf.s)
 
@@ -285,6 +286,9 @@ func (f *countingBloomFilter) ExistsMulti(ctx context.Context, keys []string) ([
 			Field(indexes...).
 			Build(),
 	)
+	if resp.NonValkeyError() == nil { // an aborted cmd may still be queued in the pipe
+		bytesPool.Put(buf)
+	}
 	if resp.Error() != nil {
 		return nil, resp.Error()
 	}
@@ -329,7 +333,6 @@ func (f *countingBloomFilter) RemoveMulti(ctx context.Context, keys []string) er
 	}
 
 	buf := bytesPool.Get(0, len(keys)*int(f.hashIterations)*8)
-	defer bytesPool.Put(buf)
 
 	indexes := f.indexes(keys, &buf.s)
 
@@ -338,6 +341,9 @@ func (f *countingBloomFilter) RemoveMulti(ctx context.Context, keys []string) er
 	args = append(args, f.hashIterationString)
 
 	resp := f.removeMultiScript.Exec(ctx, f.client, f.removeMultiKeys, args)
+	if resp.NonValkeyError() == nil { // an aborted cmd may still be queued in the pipe
+		bytesPool.Put(buf)
+	}
 	return resp.Error()
 }
 
@@ -369,7 +375,6 @@ func (f *countingBloomFilter) ItemMinCountMulti(ctx context.Context, keys []stri
 	}
 
 	buf := bytesPool.Get(0, len(keys)*int(f.hashIterations)*8)
-	defer bytesPool.Put(buf)
 
 	indexes := f.indexes(keys, &buf.s)
 
@@ -381,6 +386,9 @@ func (f *countingBloomFilter) ItemMinCountMulti(ctx context.Context, keys []stri
 			Field(indexes...).
 			Build(),
 	)
+	if resp.NonValkeyError() == nil { // an aborted cmd may still be queued in the pipe
+		bytesPool.Put(buf)
+	}
 	if resp.Error() != nil {
 		return nil, resp.Error()
 	}

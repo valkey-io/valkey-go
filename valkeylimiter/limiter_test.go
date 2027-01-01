@@ -1,9 +1,18 @@
 package valkeylimiter_test
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1436,4 +1445,202 @@ func BenchmarkAllow_Parallel_GCRA(b *testing.B) {
 			}
 		}
 	})
+}
+
+func readRESPArray(r *bufio.Reader) ([]string, error) {
+	line, err := r.ReadString('\n')
+	if err != nil {
+		return nil, err
+	}
+	if !strings.HasPrefix(line, "*") {
+		return nil, fmt.Errorf("unexpected RESP line: %q", line)
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(line[1:]))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, n)
+	for i := 0; i < n; i++ {
+		hdr, err := r.ReadString('\n')
+		if err != nil {
+			return nil, err
+		}
+		if !strings.HasPrefix(hdr, "$") {
+			return nil, fmt.Errorf("unexpected bulk header: %q", hdr)
+		}
+		sz, err := strconv.Atoi(strings.TrimSpace(hdr[1:]))
+		if err != nil {
+			return nil, err
+		}
+		buf := make([]byte, sz+2)
+		if _, err := io.ReadFull(r, buf); err != nil {
+			return nil, err
+		}
+		out[i] = string(buf[:sz])
+	}
+	return out, nil
+}
+
+type blockWriteConn struct {
+	net.Conn
+	blockNext atomic.Bool
+	blocked   chan struct{}
+	release   chan struct{}
+}
+
+func (c *blockWriteConn) Write(p []byte) (int, error) {
+	if c.blockNext.Load() && bytes.Contains(p, []byte("warmup")) && c.blockNext.CompareAndSwap(true, false) {
+		close(c.blocked)
+		<-c.release
+	}
+	return c.Conn.Write(p)
+}
+
+// cancelOnDoneContext cancels itself the first time Done is consulted.
+// pipe.Do first consults ctx.Done() in its abort select, after
+// queue.PutOne has enqueued the command (the default ring queue's PutOne
+// does not consult ctx), so this cancels deterministically after queueing
+// instead of racing a timer against pipe.Do's entry ctx.Err() check,
+// which would return context.Canceled without enqueueing the command.
+type cancelOnDoneContext struct {
+	context.Context
+	cancel context.CancelFunc
+	once   sync.Once
+}
+
+func (c *cancelOnDoneContext) Done() <-chan struct{} {
+	c.once.Do(c.cancel)
+	return c.Context.Done()
+}
+
+func TestRateLimiterCanceledContextPoolCorruption(t *testing.T) {
+	// cancelOnDoneContext only guarantees cancellation after queueing with
+	// the default ring queue, whose PutOne does not consult ctx. The
+	// flowbuffer queue selects on ctx.Done() before inserting, so the
+	// cancelled command may never be queued and the scenario under test
+	// cannot be set up. The queue type is captured from the environment at
+	// package init, so it cannot be switched from inside the test.
+	if os.Getenv("RUEIDIS_QUEUE_TYPE") == "flowbuffer" {
+		t.Skip("cancellation-after-queueing scenario requires the ring queue")
+	}
+	blocked := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
+
+	var bwConn atomic.Pointer[blockWriteConn]
+	var seenMu sync.Mutex
+	var seenKeys []string
+
+	limiter, err := valkeylimiter.NewRateLimiter(valkeylimiter.RateLimiterOption{
+		ClientOption: valkey.ClientOption{
+			InitAddress:       []string{"127.0.0.1:6379"},
+			AlwaysPipelining:  true,
+			DisableCache:      true,
+			ForceSingleClient: true,
+			PipelineMultiplex: -1,
+			DialFn: func(dst string, dialer *net.Dialer, tlsConfig *tls.Config) (net.Conn, error) {
+				clientConn, serverConn := net.Pipe()
+				w := &blockWriteConn{
+					Conn:    clientConn,
+					blocked: blocked,
+					release: release,
+				}
+				bwConn.Store(w)
+				go func() {
+					defer serverConn.Close()
+					r := bufio.NewReader(serverConn)
+					for {
+						args, err := readRESPArray(r)
+						if err != nil {
+							return
+						}
+						cmd := strings.ToUpper(args[0])
+						switch cmd {
+						case "HELLO":
+							_, _ = serverConn.Write([]byte("%1\r\n$5\r\nproto\r\n:3\r\n"))
+						case "CLIENT":
+							_, _ = serverConn.Write([]byte("+OK\r\n"))
+						case "EVALSHA", "EVAL":
+							if len(args) > 3 {
+								seenMu.Lock()
+								seenKeys = append(seenKeys, args[3])
+								seenMu.Unlock()
+							}
+							_, _ = serverConn.Write([]byte("*2\r\n:1\r\n:0\r\n"))
+						default:
+							_, _ = serverConn.Write([]byte("+OK\r\n"))
+						}
+					}
+				}()
+				return w, nil
+			},
+		},
+		Limit:  10,
+		Window: time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewRateLimiter failed: %v", err)
+	}
+	defer limiter.Close()
+	defer closeRelease()
+
+	// Park _backgroundWrite inside blockWriteConn.Write on a warmup command.
+	bwConn.Load().blockNext.Store(true)
+	ctx0, cancel0 := context.WithCancel(context.Background())
+	defer cancel0()
+	done0 := make(chan struct{})
+	go func() {
+		defer close(done0)
+		_, _ = limiter.Allow(ctx0, "warmup")
+	}()
+	<-blocked
+
+	// While _backgroundWrite is parked, queue cmd1 and cancel it only after
+	// it is queued (see cancelOnDoneContext): Allow returns
+	// context.Canceled while cmd1 remains in the queue, still unwritten.
+	// Its key must survive intact until _backgroundWrite eventually
+	// serializes it; with the old pooled BinaryString aliasing, returning
+	// the buffer to the pool here let a later call overwrite the queued key.
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	defer cancel1()
+	_, err = limiter.Allow(&cancelOnDoneContext{Context: ctx1, cancel: cancel1}, "user-1-alpha")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+
+	// A second Allow with a same-length identifier, also cancelled after
+	// queueing, while cmd1 is still unwritten. The cancelled first call
+	// must not return its buffer to rateBuffersPool (its command may still
+	// be queued), so this call cannot reuse and overwrite cmd1's key.
+	// If the buffer were returned unconditionally, this would only detect
+	// the aliasing when sync.Pool hands cmd1's released buffer to this
+	// call: running on the same goroutine makes that the usual outcome,
+	// but sync.Pool may drop the buffer (e.g. under -race or GC), in
+	// which case the regression could pass undetected.
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	if _, err := limiter.Allow(&cancelOnDoneContext{Context: ctx2, cancel: cancel2}, "user-2-omega"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+
+	// Unblock _backgroundWrite and flush all queued commands with a final Allow.
+	closeRelease()
+	<-done0
+	if _, err := limiter.Allow(context.Background(), "user-3-final"); err != nil {
+		t.Fatalf("final Allow failed: %v", err)
+	}
+
+	seenMu.Lock()
+	defer seenMu.Unlock()
+	foundAlpha := false
+	for _, k := range seenKeys {
+		if strings.Contains(k, "user-1-alpha") {
+			foundAlpha = true
+			break
+		}
+	}
+	if !foundAlpha {
+		t.Fatalf("cmd1 key was corrupted in transit before _backgroundWrite read it; seenKeys=%v", seenKeys)
+	}
 }
