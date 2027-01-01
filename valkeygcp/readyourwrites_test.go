@@ -398,8 +398,9 @@ func TestOtherKeysKnowsMultiKeyCommands(t *testing.T) {
 	if err != nil || len(files) == 0 {
 		t.Skip("the command specs of valkey-go are not in ../hack/cmds")
 	}
-	// Commands that take more than one key, but neither read nor write them.
-	skip := map[string]bool{"WATCH": true, "SSUBSCRIBE": true, "SUNSUBSCRIBE": true, "PUBSUB SHARDNUMSUB": true}
+	// Commands that take more than one key, but neither read nor write them, and EXEC, whose condition keys are
+	// only checked on the primary, inside the transaction.
+	skip := map[string]bool{"WATCH": true, "EXEC": true, "SSUBSCRIBE": true, "SUNSUBSCRIBE": true, "PUBSUB SHARDNUMSUB": true}
 	var multiKey []string
 	for _, file := range files {
 		data, err := os.ReadFile(file)

@@ -6,6 +6,10 @@ import "testing"
 
 func transactions0(s Builder) {
 	s.Discard().Build()
+	s.Exec().Ifeq("1").Value("1").Build()
+	s.Exec().Ifne("1").Value("1").Build()
+	s.Exec().Nx("1").Build()
+	s.Exec().Xx("1").Build()
 	s.Exec().Build()
 	s.Multi().Build()
 	s.Unwatch().Build()
