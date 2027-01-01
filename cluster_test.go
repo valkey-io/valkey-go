@@ -6230,10 +6230,336 @@ func TestClusterSlotsParsing(t *testing.T) {
 	})
 }
 
+func primarySlot(from, to, port int64) ValkeyMessage {
+	return slicemsg(typeArray, []ValkeyMessage{
+		{typ: typeInteger, intlen: from}, {typ: typeInteger, intlen: to},
+		slicemsg(typeArray, []ValkeyMessage{strmsg(typeBlobString, "127.0.0.1"), {typ: typeInteger, intlen: port}}),
+	})
+}
+
+func primarySlots(ranges ...ValkeyMessage) ValkeyResult {
+	return NewResult(slicemsg(typeArray, ranges), nil)
+}
+
+func TestClusterClientAmbiguousPrimary(t *testing.T) {
+	const (
+		live    = "127.0.0.1:7001"
+		dead    = "127.0.0.1:7002"
+		replica = "127.0.0.1:7003"
+		seed    = "127.0.0.1:7004"
+	)
+	confirmed := primarySlots(primarySlot(0, 8191, 7001))
+	wrongID := primarySlot(0, 8191, 7001)
+	node := wrongID.values()[2].values()
+	wrongID.values()[2] = slicemsg(typeArray, append(node, strmsg(typeBlobString, "another-node")))
+	both := []swNode{swPrimary(live), swPrimary(dead), swReplica(replica)}
+	reversed := []swNode{swPrimary(dead), swReplica(replica), swPrimary(live)}
+	denied := NewResult(strmsg(typeSimpleErr, "NOPERM cannot run cluster|slots"), nil)
+	for _, tc := range []struct {
+		name     string
+		nodes    []swNode
+		slots    ValkeyResult
+		owner    string
+		queries  int
+		definite bool
+	}{
+		{"dead last", both, confirmed, live, 1, true},
+		{"dead first", reversed, confirmed, live, 1, true},
+		{"offline primary", []swNode{swPrimary(live), {addr: dead, role: "master", health: "fail"}, swReplica(replica)}, ValkeyResult{}, live, 0, false},
+		{"unknown new endpoint first", []swNode{swPrimary("?:7001"), swPrimary(dead), swReplica(replica)}, confirmed, dead, 1, false},
+		{"unknown new endpoint last", []swNode{swPrimary(dead), swPrimary("?:7001"), swReplica(replica)}, confirmed, dead, 1, false},
+		{"unknown old endpoint", []swNode{swPrimary("?:7002"), swPrimary(live), swReplica(replica)}, confirmed, live, 1, true},
+		{"denied dead last", both, denied, dead, 1, false},
+		{"denied dead first", reversed, denied, live, 1, false},
+		{"timeout dead last", both, NewErrorResult(context.DeadlineExceeded), dead, 1, false},
+		{"timeout dead first", reversed, NewErrorResult(context.DeadlineExceeded), live, 1, false},
+		{"unavailable", both, NewErrorResult(io.EOF), dead, 1, false},
+		{"empty", both, primarySlots(), dead, 1, false},
+		{"partial", both, primarySlots(primarySlot(0, 8190, 7001)), dead, 1, false},
+		{"conflicting", both, primarySlots(primarySlot(0, 8191, 7001), primarySlot(0, 8191, 7002)), dead, 1, false},
+		{"not a primary", both, primarySlots(primarySlot(0, 8191, 7003)), dead, 1, false},
+		{"node ID mismatch", both, primarySlots(wrongID), dead, 1, false},
+		{"split ownership", both, primarySlots(primarySlot(0, 4095, 7001), primarySlot(4096, 8191, 7002)), dead, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shards := swShardsReply(swShard{from: 0, to: 8191, nodes: tc.nodes}, swShard{from: 8192, to: 16383, nodes: []swNode{swPrimary(seed)}})
+			if !tc.definite {
+				// nil callback uses the unmodified SHARDS fallback group semantics.
+				want, wantReplicas := parseShards(shards.val, seed, false, nil)
+				got, gotReplicas := parseShards(shards.val, seed, false, func() ValkeyResult { return tc.slots })
+				if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(gotReplicas, wantReplicas) {
+					t.Fatalf("inconclusive check changed fallback: got %v/%v, want %v/%v", got, gotReplicas, want, wantReplicas)
+				}
+			}
+			var queries atomic.Int32
+			c, err := newClusterClient(&ClientOption{InitAddress: []string{seed}, SendToReplicas: func(cmd Completed) bool { return cmd.IsReadOnly() }, ReadNodeSelector: func(_ uint16, ns []NodeInfo) int {
+				for i, n := range ns {
+					if n.Addr == replica {
+						return i
+					}
+				}
+				return 0
+			}}, func(dst string, _ *ClientOption) conn {
+				return &mockConn{AddrFn: func() string { return dst }, VersionFn: func() int { return 9 }, DoFn: func(cmd Completed) ValkeyResult {
+					if swIsClusterShards(cmd) {
+						return shards
+					}
+					if strings.Join(cmd.Commands(), " ") != "CLUSTER SLOTS" || dst != seed {
+						t.Errorf("unexpected %v on %s", cmd.Commands(), dst)
+					}
+					queries.Add(1)
+					return tc.slots
+				}}
+			}, newRetryer(defaultRetryDelayFn))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			if n := queries.Load(); n != int32(tc.queries) {
+				t.Errorf("got %d SLOTS queries; want %d", n, tc.queries)
+			}
+			if c.conns[tc.owner].conn == nil || c.conns[seed].conn == nil || c.wslots[0] != c.conns[tc.owner].conn || c.wslots[8191] != c.conns[tc.owner].conn || c.wslots[8192] != c.conns[seed].conn {
+				t.Errorf("wrong primary routes; want %q for 0-8191 and %q for 8192", tc.owner, seed)
+			}
+			if _, ok := c.conns[dead]; tc.definite && ok {
+				t.Error("definite ownership retained stale primary as a replica")
+			}
+			if c.conns[replica].conn == nil || c._pick(0, true) != c.conns[replica].conn {
+				t.Error("lost online SHARDS replica")
+			}
+		})
+	}
+}
+
+type slotsCheckConn struct {
+	*mockConn
+	onCheck func(context.Context) ValkeyResult
+	checks  atomic.Int32
+}
+
+func (c *slotsCheckConn) Do(ctx context.Context, cmd Completed) ValkeyResult {
+	if swIsClusterShards(cmd) {
+		return c.mockConn.Do(ctx, cmd)
+	}
+	c.checks.Add(1)
+	return c.onCheck(ctx)
+}
+
+func TestClusterAmbiguousPrimarySharedCheck(t *testing.T) {
+	const seed = "127.0.0.1:7005"
+	shards := swShardsReply(
+		swShard{from: 0, to: 8191, nodes: []swNode{swPrimary("127.0.0.1:7001"), swPrimary("127.0.0.1:7002")}},
+		swShard{from: 8192, to: 16382, nodes: []swNode{swPrimary("127.0.0.1:7003"), swPrimary("127.0.0.1:7004")}},
+		swShard{from: 16383, to: 16383, nodes: []swNode{swPrimary(seed)}},
+	)
+	for _, timeout := range []time.Duration{0, 20 * time.Millisecond} {
+		t.Run(timeout.String(), func(t *testing.T) {
+			source := &slotsCheckConn{mockConn: &mockConn{
+				AddrFn:    func() string { return seed },
+				VersionFn: func() int { return 9 },
+				DoFn:      func(Completed) ValkeyResult { return shards },
+			}, onCheck: func(ctx context.Context) ValkeyResult {
+				if _, ok := ctx.Deadline(); ok != (timeout > 0) {
+					t.Error("SLOTS must use the same timeout policy as SHARDS")
+				}
+				if timeout > 0 {
+					<-ctx.Done()
+					return NewErrorResult(ctx.Err())
+				}
+				return NewErrorResult(io.EOF)
+			}}
+			groups, failed := getClusterSlots(source, timeout, false).parse(false)
+			if source.checks.Load() != 1 || len(groups) != 3 || len(failed) != 0 || len(groups["127.0.0.1:7002"].nodes) != 2 || len(groups["127.0.0.1:7004"].nodes) != 2 {
+				t.Fatalf("did not preserve fallback groups: checks=%d groups=%v failed=%v", source.checks.Load(), groups, failed)
+			}
+		})
+	}
+	t.Run("only one assignment incomplete", func(t *testing.T) {
+		checks := 0
+		groups, failed := parseShards(shards.val, seed, false, func() ValkeyResult {
+			checks++
+			return primarySlots(primarySlot(0, 4095, 7001), primarySlot(4096, 8191, 7001), primarySlot(8192, 16381, 7003))
+		})
+		if checks != 1 || len(groups) != 3 || len(groups["127.0.0.1:7001"].nodes) != 1 || len(groups["127.0.0.1:7004"].nodes) != 2 || len(failed) != 0 {
+			t.Fatalf("checks=%d groups=%v failed=%v", checks, groups, failed)
+		}
+	})
+}
+
+func TestClusterAmbiguousPrimaryRequestContext(t *testing.T) {
+	const seed, owner = "127.0.0.1:7001", "127.0.0.1:7002"
+	initial := swShardsReply(swShard{from: 0, to: 16383, nodes: []swNode{swPrimary(seed)}})
+	ambiguous := swShardsReply(swShard{from: 0, to: 16383, nodes: []swNode{swPrimary(owner), swPrimary(seed)}})
+	var shards atomic.Pointer[ValkeyResult]
+	shards.Store(&initial)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(release) })
+	source := &slotsCheckConn{mockConn: &mockConn{
+		AddrFn:    func() string { return seed },
+		VersionFn: func() int { return 9 },
+		DoFn:      func(Completed) ValkeyResult { return *shards.Load() },
+	}, onCheck: func(ctx context.Context) ValkeyResult {
+		select {
+		case <-entered:
+			return NewErrorResult(errors.New("unexpected extra SLOTS check"))
+		default:
+			close(entered)
+		}
+		select {
+		case <-release:
+			if ctx.Err() != nil {
+				return NewErrorResult(ctx.Err())
+			}
+			return primarySlots(primarySlot(0, 16383, 7002))
+		case <-ctx.Done():
+			return NewErrorResult(ctx.Err())
+		}
+	}}
+	c, err := newClusterClient(&ClientOption{InitAddress: []string{seed}, ConnWriteTimeout: 2 * time.Second, ClusterOption: ClusterOption{PreferInitAddressRefresh: true}}, func(dst string, _ *ClientOption) conn {
+		if dst == seed {
+			return source
+		}
+		return &mockConn{AddrFn: func() string { return dst }}
+	}, newRetryer(defaultRetryDelayFn))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	shards.Store(&ambiguous)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	leader, waiter := make(chan error, 1), make(chan error, 1)
+	go func() { leader <- c.refresh(ctx) }()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("SLOTS check did not start")
+	}
+	go func() { waiter <- c.refresh(context.Background()) }()
+	deadline := time.Now().Add(time.Second)
+	for c.sc.suppressing() != 2 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if c.sc.suppressing() != 2 {
+		t.Fatal("waiter did not join the shared refresh")
+	}
+	cancel()
+	releaseOnce.Do(func() { close(release) })
+	for _, done := range []chan error{leader, waiter} {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("shared refresh did not finish")
+		}
+	}
+	if source.checks.Load() != 1 || c.conns[owner].conn == nil || c.wslots[0] != c.conns[owner].conn {
+		t.Fatal("leading cancellation affected the shared ownership result")
+	}
+}
+
+func TestClusterAmbiguousPrimaryFallbackRouting(t *testing.T) {
+	const owner, replica, healthy = "127.0.0.1:7002", "127.0.0.1:7003", "127.0.0.1:7004"
+	denied := NewResult(strmsg(typeSimpleErr, "NOPERM cannot run cluster|slots"), nil)
+	// An unknown online primary still triggers the check, but is not routable.
+	shards := swShardsReply(swShard{from: 0, to: 8191, nodes: []swNode{swPrimary(healthy)}}, swShard{from: 8192, to: 16383, nodes: []swNode{swPrimary("?:7001"), swPrimary(owner), swReplica(replica)}})
+	for _, replicaOnly := range []bool{false, true} {
+		t.Run(strconv.FormatBool(replicaOnly), func(t *testing.T) {
+			f := &noPrimaryCluster{}
+			f.shards.Store(&shards)
+			f.slots.Store(&denied)
+			opt := ClientOption{ReplicaOnly: replicaOnly, ClusterOption: ClusterOption{PreferInitAddressRefresh: true}}
+			if !replicaOnly {
+				opt.SendToReplicas = func(cmd Completed) bool { return cmd.IsReadOnly() }
+			}
+			c := f.client(t, opt)
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			check := func(r ValkeyResult, addr string) {
+				t.Helper()
+				if got, err := r.ToString(); err != nil || got != addr {
+					t.Fatalf("want %s, got %s, %v", addr, got, err)
+				}
+			}
+			check(c.Do(ctx, c.B().Get().Key("a").Build()), replica)
+			check(c.DoCache(ctx, c.B().Get().Key("a").Cache(), time.Minute), replica)
+			if !replicaOnly {
+				set := func(key string) Completed { return c.B().Set().Key(key).Value("v").Build() }
+				check(c.Do(ctx, set("a")), owner)
+				check(c.Do(ctx, set("b")), healthy)
+				res := c.DoMulti(ctx, set("a"), set("b"))
+				check(res[0], owner)
+				check(res[1], healthy)
+				cache := c.DoMultiCache(ctx, CT(c.B().Get().Key("a").Cache(), time.Minute), CT(c.B().Get().Key("b").Cache(), time.Minute))
+				check(cache[0], replica)
+				check(cache[1], healthy)
+			}
+		})
+	}
+}
+
+// Corroboration must not turn an incomplete protocol record into a definite
+// owner. The legacy SHARDS group remains the fallback in every such case.
+func TestClusterAmbiguousPrimaryUncertainProof(t *testing.T) {
+	const first, last = "127.0.0.1:7001", "127.0.0.1:7002"
+	fresh := func() ValkeyResult {
+		return swShardsReply(swShard{from: 0, to: 16383, nodes: []swNode{swPrimary(first), swPrimary(last)}})
+	}
+	confirmed := primarySlots(primarySlot(0, 16383, 7001))
+	setRanges := func(shards ValkeyResult, ranges ValkeyMessage) {
+		fields := shards.val.values()[0].values()
+		for i := 0; i < len(fields); i += 2 {
+			if fields[i].string() == "slots" {
+				fields[i+1] = ranges
+				return
+			}
+		}
+		t.Fatal("missing fixture ranges")
+	}
+	for _, tc := range []struct {
+		name   string
+		shards ValkeyResult
+		slots  ValkeyResult
+		checks int
+	}{
+		{"missing SLOTS range fields", fresh(), primarySlots(primarySlot(0, 16383, 7001), slicemsg(typeArray, []ValkeyMessage{{typ: typeInteger, intlen: 0}})), 1},
+		{"non-array SLOTS record", fresh(), primarySlots(primarySlot(0, 16383, 7001), strmsg(typeBlobString, "incomplete")), 1},
+		{"missing SLOTS primary fields", fresh(), primarySlots(primarySlot(0, 16383, 7001), slicemsg(typeArray, []ValkeyMessage{{typ: typeInteger, intlen: 0}, {typ: typeInteger, intlen: 16383}, slicemsg(typeArray, []ValkeyMessage{strmsg(typeBlobString, "127.0.0.1")})})), 1},
+		{"non-integer SHARDS range", fresh(), confirmed, 0},
+		{"odd SHARDS range count", fresh(), confirmed, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			switch tc.name {
+			case "non-integer SHARDS range":
+				setRanges(tc.shards, slicemsg(typeArray, []ValkeyMessage{strmsg(typeBlobString, "unknown"), {typ: typeInteger, intlen: 16383}}))
+			case "odd SHARDS range count":
+				setRanges(tc.shards, slicemsg(typeArray, []ValkeyMessage{{typ: typeInteger, intlen: 0}, {typ: typeInteger, intlen: 16383}, {typ: typeInteger, intlen: 1}}))
+			}
+			want, wantReplicas := parseShards(tc.shards.val, first, false, nil)
+			checks := 0
+			got, gotReplicas := parseShards(tc.shards.val, first, false, func() ValkeyResult {
+				checks++
+				return tc.slots
+			})
+			if checks != tc.checks || len(got[last].nodes) != 2 || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(gotReplicas, wantReplicas) {
+				t.Fatalf("inconclusive proof changed fallback: checks=%d got=%v/%v want=%v/%v", checks, got, gotReplicas, want, wantReplicas)
+			}
+		})
+	}
+	shards := fresh()
+	got, replicas := parseShards(shards.val, first, false, func() ValkeyResult { return confirmed })
+	if len(got) != 1 || len(got[first].nodes) != 1 || len(replicas) != 0 {
+		t.Fatalf("well-formed corroboration did not select owner: %v/%v", got, replicas)
+	}
+}
+
 func TestClusterShardsParsing(t *testing.T) {
 	defer ShouldNotLeak(SetupLeakDetection())
 	t.Run("master selection", func(t *testing.T) {
-		result, _ := parseShards(shardsRespTls.val, "127.0.0.1:5", true)
+		result, _ := parseShards(shardsRespTls.val, "127.0.0.1:5", true, nil)
 		if len(result) != 1 {
 			t.Fatalf("unexpected result %v", result)
 		}
@@ -6243,7 +6569,7 @@ func TestClusterShardsParsing(t *testing.T) {
 	})
 
 	t.Run("port selection", func(t *testing.T) {
-		result, _ := parseShards(shardsRespTls.val, "127.0.0.1:5", true)
+		result, _ := parseShards(shardsRespTls.val, "127.0.0.1:5", true, nil)
 		if len(result) != 1 {
 			t.Fatalf("unexpected result %v", result)
 		}
@@ -6260,7 +6586,7 @@ func TestClusterShardsParsing(t *testing.T) {
 			}
 		}
 
-		result, _ = parseShards(shardsRespTls.val, "127.0.0.1:5", false)
+		result, _ = parseShards(shardsRespTls.val, "127.0.0.1:5", false, nil)
 		if len(result) != 1 {
 			t.Fatalf("unexpected result %v", result)
 		}
@@ -6279,7 +6605,7 @@ func TestClusterShardsParsing(t *testing.T) {
 	})
 
 	t.Run("master position", func(t *testing.T) {
-		result, _ := parseShards(shardsRespTls.val, "127.0.0.1:5", true)
+		result, _ := parseShards(shardsRespTls.val, "127.0.0.1:5", true, nil)
 		if len(result) != 1 {
 			t.Fatalf("unexpected result %v", result)
 		}
@@ -12620,6 +12946,7 @@ func testShard(slotRanges [][2]int64, nodes ...testShardNode) ValkeyMessage {
 // noPrimaryCluster fakes a cluster whose CLUSTER SHARDS reply can be swapped mid-test.
 type noPrimaryCluster struct {
 	shards  atomic.Pointer[ValkeyResult]
+	slots   atomic.Pointer[ValkeyResult]
 	refresh atomic.Int32 // topology refreshes
 	sent    sync.Map     // addr -> *atomic.Int32 of non-topology commands
 }
@@ -12649,6 +12976,9 @@ func (f *noPrimaryCluster) client(t *testing.T, opt ClientOption) *clusterClient
 			VersionFn: func() int { return 8 },
 			DoFn: func(cmd Completed) ValkeyResult {
 				if cmd.Commands()[0] == "CLUSTER" {
+					if slots := f.slots.Load(); cmd.Commands()[1] == "SLOTS" && slots != nil {
+						return *slots
+					}
 					if dst == opt.InitAddress[0] { // every refresh probes the seed
 						f.refresh.Add(1)
 					}

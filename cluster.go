@@ -3,6 +3,7 @@ package valkey
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"math/rand"
@@ -213,13 +214,23 @@ type clusterslots struct {
 	addr      string
 	reply     ValkeyResult
 	useShards bool
+	source    conn
+	timeout   time.Duration
 }
 
 func (s clusterslots) parse(tls bool) (map[string]group, []group) {
 	if !s.useShards {
 		return parseSlots(s.reply.val, s.addr), nil
 	}
-	return parseShards(s.reply.val, s.addr, tls)
+	return parseShards(s.reply.val, s.addr, tls, func() ValkeyResult {
+		ctx := context.Background()
+		if s.timeout > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, s.timeout)
+			defer cancel()
+		}
+		return s.source.Do(ctx, cmds.SlotCmd)
+	})
 }
 
 func getClusterSlots(c conn, timeout time.Duration, preferShards bool) clusterslots {
@@ -238,7 +249,7 @@ func getClusterSlots(c conn, timeout time.Duration, preferShards bool) clustersl
 	if !useShards {
 		return clusterslots{reply: c.Do(ctx, cmds.SlotCmd), addr: c.Addr()}
 	}
-	return clusterslots{reply: c.Do(ctx, cmds.ShardsCmd), addr: c.Addr(), useShards: true}
+	return clusterslots{reply: c.Do(ctx, cmds.ShardsCmd), addr: c.Addr(), useShards: true, source: c, timeout: timeout}
 }
 
 func (c *clusterClient) _refresh() (err error) {
@@ -569,15 +580,101 @@ func parseSlots(slots ValkeyMessage, defaultAddr string) map[string]group {
 	return groups
 }
 
+type slotPrimary struct {
+	addr string
+	id   string
+}
+
+// Only primary ownership is taken from SLOTS. Keep the SHARDS health, replica
+// list and TLS endpoints, even if the two replies differ during a failover.
+func slotOwners(reply ValkeyResult, defaultAddr string) ([]*slotPrimary, error) {
+	if err := reply.Error(); err != nil {
+		return nil, err
+	}
+	if reply.val.typ != typeArray {
+		return nil, errors.New("invalid CLUSTER SLOTS reply")
+	}
+	owners := make([]*slotPrimary, 16384)
+	conflict := &slotPrimary{addr: "?"}
+	for _, v := range reply.val.values() {
+		row := v.values()
+		if v.typ != typeArray || len(row) < 3 || !row[0].IsInt64() || !row[1].IsInt64() || row[0].intlen < 0 || row[1].intlen >= 16384 || row[0].intlen > row[1].intlen {
+			// An uncertain range could overlap a seemingly complete assignment.
+			// Do not use any partial ownership proof from this reply.
+			return nil, errors.New("invalid CLUSTER SLOTS range")
+		}
+		node := row[2].values()
+		if row[2].typ != typeArray || len(node) < 2 || !(node[0].IsString() || node[0].IsNil()) || !node[1].IsInt64() || node[1].intlen <= 0 || node[1].intlen > 65535 || (len(node) > 2 && !node[2].IsString()) {
+			return nil, errors.New("invalid CLUSTER SLOTS primary")
+		}
+		p := &slotPrimary{addr: parseEndpoint(defaultAddr, node[0].string(), node[1].intlen)}
+		if len(node) > 2 {
+			p.id = node[2].string()
+		}
+		for i := row[0].intlen; i <= row[1].intlen; i++ {
+			if owners[i] != nil && *owners[i] != *p {
+				owners[i] = conflict
+			} else {
+				owners[i] = p
+			}
+		}
+	}
+	return owners, nil
+}
+
+// validShardSlotProof checks the raw range fields only for corroboration.
+// The existing SHARDS parser and fallback continue to use their old semantics.
+func validShardSlotProof(shardSlots ValkeyMessage) bool {
+	slots := shardSlots.values()
+	if shardSlots.typ != typeArray || len(slots) == 0 || len(slots)%2 != 0 {
+		return false
+	}
+	for i := 0; i < len(slots); i += 2 {
+		if !slots[i].IsInt64() || !slots[i+1].IsInt64() || slots[i].intlen < 0 || slots[i+1].intlen >= 16384 || slots[i].intlen > slots[i+1].intlen {
+			return false
+		}
+	}
+	return true
+}
+
+func shardOwner(owners []*slotPrimary, slots [][2]int64, masters []slotPrimary) (string, error) {
+	var owner *slotPrimary
+	for _, r := range slots {
+		if r[0] < 0 || r[1] >= 16384 || r[0] > r[1] {
+			return "", errors.New("invalid SHARDS slot range")
+		}
+		for i := r[0]; i <= r[1]; i++ {
+			p := owners[i]
+			if p == nil || p.addr == "" {
+				return "", fmt.Errorf("incomplete ownership for slot %d", i)
+			}
+			if p.addr == "?" || (owner != nil && *p != *owner) {
+				return "", fmt.Errorf("conflicting owners at slot %d", i)
+			}
+			owner = p
+		}
+	}
+	for _, master := range masters {
+		if master.addr == owner.addr && (master.id == "" || owner.id == "" || master.id == owner.id) {
+			return master.addr, nil
+		}
+	}
+	return "", fmt.Errorf("owner %s does not match a reachable online primary in SHARDS", owner.addr)
+}
+
 // parseShards - map valkey shards for each valkey nodes/addresses
 // defaultAddr is needed in case the node does not know its own IP
 // Shards with advertised slots, online replicas, and no online primary are
 // reported in replicaGroups.
-func parseShards(shards ValkeyMessage, defaultAddr string, tls bool) (map[string]group, []group) {
+func parseShards(shards ValkeyMessage, defaultAddr string, tls bool, getSlots func() ValkeyResult) (map[string]group, []group) {
 	groups := make(map[string]group, len(shards.values()))
 	var replicaGroups []group
+	var owners []*slotPrimary
+	var slotsErr error
 	for _, v := range shards.values() {
 		m := -1
+		var masters []slotPrimary
+		var masterIndices []int
 		shard, _ := v.AsMap()
 		shardSlots := shard["slots"]
 		shardNodes := shard["nodes"]
@@ -601,12 +698,47 @@ func parseShards(shards ValkeyMessage, defaultAddr string, tls bool) (map[string
 				port = dict["tls-port"].intlen
 			}
 			dictEndpoint := dict["endpoint"]
-			if dst := parseEndpoint(defaultAddr, dictEndpoint.string(), port); dst != "" {
-				if dictRole := dict["role"]; dictRole.string() == "master" {
+			dst := parseEndpoint(defaultAddr, dictEndpoint.string(), port)
+			dictRole := dict["role"]
+			isMaster := dictRole.string() == "master"
+			if isMaster && len(g.slots) > 0 {
+				// Count unknown endpoints too, but never select them as a route.
+				dictID := dict["id"]
+				masters = append(masters, slotPrimary{addr: dst, id: dictID.string()})
+			}
+			if dst != "" {
+				if isMaster {
 					m = len(g.nodes)
+					masterIndices = append(masterIndices, m)
 				}
 				g.nodes = append(g.nodes, NodeInfo{Addr: dst})
 			}
+		}
+		if len(masters) > 1 && getSlots != nil && validShardSlotProof(shardSlots) {
+			// Ask the SHARDS source at most once for all ambiguous shards.
+			if owners == nil && slotsErr == nil {
+				owners, slotsErr = slotOwners(getSlots(), defaultAddr)
+			}
+			if slotsErr == nil {
+				if addr, err := shardOwner(owners, g.slots, masters); err == nil {
+					// A definite owner replaces the old choice. Do not advertise
+					// the other reported primaries as replicas in this case.
+					for _, i := range masterIndices {
+						if g.nodes[i].Addr == addr {
+							chosen := nodes{g.nodes[i]}
+							for j, node := range g.nodes {
+								if !slices.Contains(masterIndices, j) {
+									chosen = append(chosen, node)
+								}
+							}
+							g.nodes, m = chosen, 0
+							break
+						}
+					}
+				}
+			}
+			// On error or inconclusive ownership, leave the original SHARDS
+			// group and last reachable online primary exactly as before.
 		}
 		if m >= 0 {
 			g.nodes[0], g.nodes[m] = g.nodes[m], g.nodes[0]
