@@ -2988,3 +2988,17 @@ func TestAsXReadStreams(t *testing.T) {
 		}
 	})
 }
+
+func TestNumericSlicesNestedArray(t *testing.T) {
+	msg := slicemsg('*', []ValkeyMessage{
+		{typ: ':', intlen: 7},
+		slicemsg('*', []ValkeyMessage{strmsg('$', "42")}),
+		strmsg('$', "3"),
+	})
+	if got, err := msg.AsIntSlice(); err != nil || !reflect.DeepEqual(got, []int64{7, 0, 3}) {
+		t.Errorf("AsIntSlice() = %v, %v, want [7 0 3], nil", got, err)
+	}
+	if got, err := msg.AsFloatSlice(); err != nil || !reflect.DeepEqual(got, []float64{7, 0, 3}) {
+		t.Errorf("AsFloatSlice() = %v, %v, want [7 0 3], nil", got, err)
+	}
+}
