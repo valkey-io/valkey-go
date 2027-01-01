@@ -1630,7 +1630,10 @@ func TestSentinelClientPubSub(t *testing.T) {
 		t.Fatalf("unexpected err %v", err)
 	}
 
-	messages <- PubSubMessage{Channel: "+sentinel", Message: "sentinel 000000  3"}
+	// sentinel of another master set will be skipped
+	messages <- PubSubMessage{Channel: "+sentinel", Message: "sentinel 000000  9 @ other  0"}
+
+	messages <- PubSubMessage{Channel: "+sentinel", Message: "sentinel 000000  3 @ test  0"}
 
 	var added bool
 	for !added {
@@ -1640,6 +1643,14 @@ func TestSentinelClientPubSub(t *testing.T) {
 		t.Log("wait +sentinel")
 		time.Sleep(time.Millisecond * 100)
 	}
+
+	client.mu.Lock()
+	for e := client.sentinels.Front(); e != nil; e = e.Next() {
+		if e.Value.(string) == ":9" {
+			t.Errorf("unexpected sentinel of another master set")
+		}
+	}
+	client.mu.Unlock()
 
 	// switch to false master
 	messages <- PubSubMessage{Channel: "+switch-master", Message: "test  1  2"}
@@ -1801,7 +1812,7 @@ func TestSentinelReplicaOnlyClientPubSub(t *testing.T) {
 		t.Fatalf("unexpected err %v", err)
 	}
 
-	messages <- PubSubMessage{Channel: "+sentinel", Message: "sentinel 000000  3"}
+	messages <- PubSubMessage{Channel: "+sentinel", Message: "sentinel 000000  3 @ replicaonly  0"}
 
 	var added bool
 	for !added {
